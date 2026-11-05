@@ -1,0 +1,388 @@
+import json
+import logging
+import os
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import jwt
+from argon2 import PasswordHasher
+from argon2.exceptions import VerificationError
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from google import genai
+from google.genai import types
+from pydantic import BaseModel, EmailStr, Field, ValidationError, field_validator
+from pymongo import MongoClient
+from pymongo.errors import DuplicateKeyError, PyMongoError
+
+logger = logging.getLogger(__name__)
+
+load_dotenv(Path(__file__).with_name(".env"))
+
+app = FastAPI(title="TOPIQ API")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+
+password_hasher = PasswordHasher()
+bearer_scheme = HTTPBearer(auto_error=False)
+mongo_client: MongoClient | None = None
+mongo_database: Any | None = None
+
+
+class Credentials(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+
+
+class GenerateRequest(BaseModel):
+    category: str = Field(min_length=1, max_length=100)
+    exclude_topics: list[str] = Field(default_factory=list, max_length=10)
+
+    @field_validator("category")
+    @classmethod
+    def category_must_not_be_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Please enter a learning category.")
+        return value
+
+    @field_validator("exclude_topics")
+    @classmethod
+    def trim_excluded_topics(cls, topics: list[str]) -> list[str]:
+        return [topic.strip()[:120] for topic in topics if topic.strip()]
+
+
+class TopicResponse(BaseModel):
+    topic: str = Field(min_length=1, max_length=120)
+    explanation: str = Field(min_length=1, max_length=400)
+
+
+class SelectTopicRequest(TopicResponse):
+    category: str = Field(min_length=1, max_length=100)
+
+
+class MarkLearnedRequest(BaseModel):
+    topic_id: str = Field(min_length=1, max_length=64)
+
+
+def get_database() -> Any:
+    global mongo_client, mongo_database
+
+    uri = os.getenv("MONGODB_URI", "").strip()
+    database_name = os.getenv("MONGODB_DATABASE", "").strip()
+    if not uri or not database_name:
+        raise HTTPException(
+            status_code=503,
+            detail="MongoDB is not configured. Set MONGODB_URI and MONGODB_DATABASE in backend/.env.",
+        )
+
+    try:
+        if mongo_client is None or mongo_database is None:
+            mongo_client = MongoClient(uri, serverSelectionTimeoutMS=5000)
+            mongo_client.admin.command("ping")
+            mongo_database = mongo_client[database_name]
+            mongo_database.users.create_index("email", unique=True)
+        return mongo_database
+    except PyMongoError as exc:
+        logger.warning("MongoDB connection failed (%s)", type(exc).__name__)
+        if mongo_client is not None:
+            mongo_client.close()
+        mongo_client = None
+        mongo_database = None
+        raise HTTPException(
+            status_code=503,
+            detail="Could not connect to MongoDB. Check MONGODB_URI and your network access settings.",
+        ) from exc
+
+
+def normalize_topic(topic: str) -> str:
+    return re.sub(r"\W+", "", topic.casefold(), flags=re.UNICODE)
+
+
+def create_access_token(user_id: str) -> str:
+    secret = os.getenv("JWT_SECRET", "").strip()
+    if len(secret) < 32:
+        raise HTTPException(
+            status_code=503,
+            detail="Authentication is not configured. Set JWT_SECRET in backend/.env to a random value of at least 32 characters.",
+        )
+    now = datetime.now(timezone.utc)
+    return jwt.encode(
+        {"sub": user_id, "iat": now, "exp": now + timedelta(days=7)},
+        secret,
+        algorithm="HS256",
+    )
+
+
+def build_auth_response(user_id: str, email: str) -> dict[str, str]:
+    return {
+        "access_token": create_access_token(user_id),
+        "token_type": "bearer",
+        "email": email,
+    }
+
+
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> dict[str, str]:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(status_code=401, detail="Please log in to continue.")
+
+    secret = os.getenv("JWT_SECRET", "").strip()
+    if len(secret) < 32:
+        raise HTTPException(status_code=503, detail="Authentication is not configured.")
+
+    try:
+        payload = jwt.decode(credentials.credentials, secret, algorithms=["HS256"])
+        user_id = payload.get("sub")
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(status_code=401, detail="Your session expired. Please log in again.") from exc
+
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Invalid login session.")
+
+    database = get_database()
+    user = database.users.find_one({"_id": user_id}, {"email": 1})
+    if user is None:
+        raise HTTPException(status_code=401, detail="This account no longer exists.")
+    database.topics.update_one(
+        {"_id": user_id},
+        {"$setOnInsert": {"active_topic": None, "learned_topics": []}},
+        upsert=True,
+    )
+    return {"id": user_id, "email": user["email"]}
+
+
+@app.get("/health")
+def health_check() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/api/auth/register")
+def register(credentials: Credentials) -> dict[str, str]:
+    database = get_database()
+    email = str(credentials.email).strip().lower()
+    user_id = str(uuid.uuid4())
+    access_token = create_access_token(user_id)
+    try:
+        database.users.insert_one(
+            {
+                "_id": user_id,
+                "email": email,
+                "password_hash": password_hasher.hash(credentials.password),
+                "created_at": datetime.now(timezone.utc),
+            }
+        )
+    except DuplicateKeyError as exc:
+        raise HTTPException(status_code=409, detail="An account with this email already exists.") from exc
+
+    database.topics.insert_one(
+        {"_id": user_id, "active_topic": None, "learned_topics": []}
+    )
+    return {"access_token": access_token, "token_type": "bearer", "email": email}
+
+
+@app.post("/api/auth/login")
+def login(credentials: Credentials) -> dict[str, str]:
+    database = get_database()
+    email = str(credentials.email).strip().lower()
+    user = database.users.find_one({"email": email})
+    if user is None:
+        raise HTTPException(status_code=401, detail="Email or password is incorrect.")
+    try:
+        password_hasher.verify(user["password_hash"], credentials.password)
+    except VerificationError as exc:
+        raise HTTPException(status_code=401, detail="Email or password is incorrect.") from exc
+
+    database.topics.update_one(
+        {"_id": user["_id"]},
+        {"$setOnInsert": {"active_topic": None, "learned_topics": []}},
+        upsert=True,
+    )
+    return build_auth_response(user["_id"], user["email"])
+
+
+@app.get("/api/auth/me")
+def current_user(user: dict[str, str] = Depends(get_current_user)) -> dict[str, str]:
+    return {"email": user["email"]}
+
+
+@app.post("/api/generate", response_model=TopicResponse)
+def generate_topic(
+    request: GenerateRequest,
+    user: dict[str, str] = Depends(get_current_user),
+) -> TopicResponse:
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key or api_key == "your_api_key_here":
+        raise HTTPException(
+            status_code=503,
+            detail="Gemini API key is not configured. Add it to backend/.env and restart the server.",
+        )
+
+    database = get_database()
+    topic_state = database.topics.find_one({"_id": user["id"]}) or {}
+    learned_topics = topic_state.get("learned_topics", [])
+    learned_names = [topic["topic"] for topic in learned_topics]
+    excluded_names = list(dict.fromkeys(learned_names + request.exclude_topics))
+    excluded = ""
+    if excluded_names:
+        excluded = (
+            "\nDo not repeat or closely paraphrase these topics already learned or "
+            "recently shown to this user: "
+            + json.dumps(excluded_names)
+        )
+
+    prompt = (
+        "Generate exactly one fresh, specific, interesting learning topic in the "
+        "category below. Choose a focused concept someone can explore in a study "
+        "session, not the broad category itself. Include a clear, concise explanation "
+        "of what the topic is and why it is worth learning. Return only a JSON object "
+        'with exactly two string fields: "topic" and "explanation". '
+        f"\nCategory: {request.category}"
+        f"{excluded}"
+    )
+
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=60_000),
+    )
+    try:
+        for _ in range(5):
+            try:
+                result = client.models.generate_content(
+                    model="gemini-3.1-flash-lite",
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        max_output_tokens=300,
+                    ),
+                )
+            except Exception as exc:
+                status_code = getattr(exc, "code", None)
+                logger.warning(
+                    "Gemini request failed (status=%s, type=%s)",
+                    status_code,
+                    type(exc).__name__,
+                )
+                if status_code in (400, 401, 403):
+                    detail = "Gemini rejected the API key. Check that it is valid and enabled for the Gemini API."
+                elif status_code == 404:
+                    detail = "The configured Gemini model is unavailable. Update the backend model and restart the server."
+                elif status_code == 429:
+                    detail = "Gemini's rate limit or quota was reached. Wait a little and try again."
+                elif status_code in (408, 504):
+                    detail = "Gemini took too long to respond. Please try again."
+                elif status_code == 503:
+                    detail = "Gemini is temporarily unavailable. Please try again in a moment."
+                else:
+                    detail = "Could not connect to Gemini. Check your internet connection and try again."
+                raise HTTPException(status_code=502, detail=detail) from exc
+
+            try:
+                if not result.text:
+                    raise ValueError("Gemini returned an empty response.")
+                topic = TopicResponse.model_validate_json(result.text)
+            except (ValidationError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=502,
+                    detail="Gemini returned an invalid topic. Please try again.",
+                ) from exc
+
+            if normalize_topic(topic.topic) not in {
+                normalize_topic(name) for name in learned_names
+            }:
+                return topic
+            prompt += (
+                f'\nThe topic "{topic.topic}" was already learned. Generate a different topic.'
+            )
+
+        raise HTTPException(
+            status_code=503,
+            detail="Gemini repeated a learned topic several times. Please try again.",
+        )
+    finally:
+        client.close()
+
+
+@app.get("/api/topics/active")
+def get_active_topic(user: dict[str, str] = Depends(get_current_user)) -> dict[str, Any]:
+    database = get_database()
+    state = database.topics.find_one({"_id": user["id"]}) or {}
+    return {"topic": state.get("active_topic")}
+
+
+@app.get("/api/topics/learned")
+def get_learned_topics(user: dict[str, str] = Depends(get_current_user)) -> dict[str, Any]:
+    database = get_database()
+    state = database.topics.find_one({"_id": user["id"]}) or {}
+    return {"topics": state.get("learned_topics", [])}
+
+
+@app.post("/api/topics/select")
+def select_topic(
+    request: SelectTopicRequest,
+    user: dict[str, str] = Depends(get_current_user),
+) -> dict[str, Any]:
+    database = get_database()
+    normalized = normalize_topic(request.topic)
+    selected = {
+        "id": str(uuid.uuid4()),
+        "topic": request.topic.strip(),
+        "explanation": request.explanation.strip(),
+        "category": request.category.strip(),
+        "selected_at": datetime.now(timezone.utc),
+        "normalized_topic": normalized,
+    }
+    result = database.topics.update_one(
+        {
+            "_id": user["id"],
+            "learned_topics.normalized_topic": {"$ne": normalized},
+        },
+        {"$set": {"active_topic": selected}},
+    )
+    if result.matched_count == 0:
+        raise HTTPException(
+            status_code=409,
+            detail="You have already learned this topic, so it cannot be selected again.",
+        )
+    return {"topic": selected}
+
+
+@app.post("/api/topics/learned")
+def mark_topic_learned(
+    request: MarkLearnedRequest,
+    user: dict[str, str] = Depends(get_current_user),
+) -> dict[str, Any]:
+    database = get_database()
+    result = database.topics.find_one_and_update(
+        {
+            "_id": user["id"],
+            "active_topic.id": request.topic_id,
+        },
+        [
+            {
+                "$set": {
+                    "learned_topics": {
+                        "$concatArrays": [
+                            {"$ifNull": ["$learned_topics", []]},
+                            ["$active_topic"],
+                        ]
+                    },
+                    "active_topic": None,
+                }
+            }
+        ],
+        return_document=True,
+    )
+    if result is None or result.get("active_topic") is not None:
+        raise HTTPException(status_code=404, detail="There is no active topic to mark as learned.")
+    return {"topic": result["learned_topics"][-1]}
