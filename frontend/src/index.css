@@ -191,6 +191,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .app-footer { display: flex; min-height: 31px; align-items: center; justify-content: center; }
 .app-footer span { color: #74786d; font-size: 9px; font-weight: 600; letter-spacing: 1.8px; }
 .auth-panel { max-width: 470px; }
+.auth-panel #account-username,
+.auth-panel #account-email { margin-top: 16px; }
+.auth-panel #account-username,
+.auth-panel > .auth-input + .auth-input { margin-top: 12px; }
 .profile-panel { width: min(100%, 570px); margin-top: 16px; }
 .profile-details { display: grid; gap: 14px; margin-top: 15px; }
 .profile-details > div { display: grid; gap: 5px; }
