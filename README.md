@@ -61,6 +61,53 @@ npm run dev
 
 Open the local URL printed by Vite (usually `http://localhost:5173`). Vite forwards `/api` requests to the FastAPI server.
 
+## Deploy on Render
+
+Deploy the backend and frontend as separate Render services from this repository.
+
+### 1. Prepare MongoDB Atlas
+
+Create a MongoDB database and database user. Add the connection URI, including the username and password, as the backend's `MONGODB_URI` environment variable. Configure Atlas Network Access to allow connections from your Render backend; restrict this to Render's outbound IP ranges when available.
+
+### 2. Create the backend web service
+
+In Render, create a **Web Service** connected to this repository with:
+
+- **Root Directory:** `backend`
+- **Runtime:** Python
+- **Build Command:** `pip install -r requirements.txt`
+- **Start Command:** `python -m uvicorn main:app --host 0.0.0.0 --port $PORT`
+
+Add these environment variables to the backend service:
+
+| Key | Value |
+| --- | --- |
+| `GEMINI_API_KEY` | Your Gemini API key |
+| `MONGODB_URI` | Your MongoDB Atlas connection URI |
+| `MONGODB_DATABASE` | `topiq` (or your chosen database name) |
+| `JWT_SECRET` | A random secret of at least 32 characters |
+| `CORS_ORIGINS` | Your frontend origin, e.g. `https://topiq-frontend.onrender.com` |
+
+Keep the backend URL Render assigns; it will look like `https://<backend-name>.onrender.com`. Verify it by opening `/health` and checking for `{"status":"ok"}`.
+
+### 3. Create the frontend static site
+
+Create a **Static Site** connected to the same repository with:
+
+- **Root Directory:** `frontend`
+- **Build Command:** `npm install && npm run build`
+- **Publish Directory:** `dist`
+
+Add this environment variable to the static site before its first deploy:
+
+| Key | Value |
+| --- | --- |
+| `VITE_API_BASE_URL` | The backend URL, e.g. `https://<backend-name>.onrender.com` |
+
+After the static site deploys, set the backend's `CORS_ORIGINS` to the exact frontend origin Render assigned (no trailing slash), then redeploy the backend. If you add a custom frontend domain, update `CORS_ORIGINS` to include that origin as well (comma-separated for multiple origins).
+
+The frontend reads `VITE_API_BASE_URL` at build time, so redeploy it after changing that value. Do not put Gemini, MongoDB, or JWT secrets in frontend environment variables.
+
 ## Use
 
 Register or log in and follow the interactive first-time walkthrough: it highlights the controls as you generate and select a topic, mark it learned, visit Learned Topics, and see how to delete a topic. The walkthrough can be skipped, and its final step can be completed without deleting your topic. The Active Topics page also shows your daily learning activity for the past year. You can permanently delete your account and its learning data from the navigation.
