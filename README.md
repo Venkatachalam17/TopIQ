@@ -63,10 +63,10 @@ Open the local URL printed by Vite (usually `http://localhost:5173`). Vite forwa
 
 ## Use
 
-Register or log in, then choose a suggested category or enter your own and select **Generate Topic**. Select a generated topic to make it your single active topic. Mark it as learned to move it to Learned Topics. The backend checks each user's learned topics before returning a generated result.
+Register or log in and follow the interactive first-time walkthrough: it highlights the controls as you generate and select a topic, mark it learned, visit Learned Topics, and see how to delete a topic. The walkthrough can be skipped, and its final step can be completed without deleting your topic. The Active Topics page also shows your daily learning activity for the past year. You can permanently delete your account and its learning data from the navigation.
 
 ## API
 
-The backend exposes registration and login routes under `/api/auth`, topic generation at `/api/generate`, and active/learned topic routes under `/api/topics`. Requests other than registration and login require the bearer token returned by authentication.
+The backend exposes registration and login routes under `/api/auth`, topic generation at `/api/generate`, and active, learned, and activity routes under `/api/topics`. Authenticated users can delete a learned topic or permanently delete their account. Requests other than registration and login require the bearer token returned by authentication.
 
 MongoDB stores user accounts (with Argon2 password hashes) in `users` and each user's active/learned topic state in `topics`. No plaintext passwords are stored.

@@ -28,7 +28,7 @@ app = FastAPI(title="TOPIQ API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
@@ -216,6 +216,24 @@ def current_user(user: dict[str, str] = Depends(get_current_user)) -> dict[str, 
     return {"email": user["email"]}
 
 
+@app.delete("/api/auth/account")
+def delete_account(user: dict[str, str] = Depends(get_current_user)) -> dict[str, str]:
+    database = get_database()
+    try:
+        database.topics.delete_one({"_id": user["id"]})
+        result = database.users.delete_one({"_id": user["id"]})
+    except PyMongoError as exc:
+        logger.error("Account deletion failed (type=%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Could not fully delete your account. Please try again.",
+        ) from exc
+
+    if result.deleted_count != 1:
+        raise HTTPException(status_code=404, detail="This account no longer exists.")
+    return {"message": "Your account and learning data have been deleted."}
+
+
 @app.post("/api/generate", response_model=TopicResponse)
 def generate_topic(
     request: GenerateRequest,
@@ -327,6 +345,38 @@ def get_learned_topics(user: dict[str, str] = Depends(get_current_user)) -> dict
     return {"topics": state.get("learned_topics", [])}
 
 
+@app.get("/api/topics/activity")
+def get_learning_activity(user: dict[str, str] = Depends(get_current_user)) -> dict[str, Any]:
+    database = get_database()
+    state = database.topics.find_one({"_id": user["id"]}) or {}
+    today = datetime.now(timezone.utc).date()
+    first_day = today - timedelta(days=370)
+    daily_counts: dict[str, int] = {}
+
+    for topic in state.get("learned_topics", []):
+        learned_at = topic.get("learned_at") or topic.get("selected_at")
+        if isinstance(learned_at, datetime):
+            if learned_at.tzinfo is None:
+                learned_at = learned_at.replace(tzinfo=timezone.utc)
+            learned_day = learned_at.astimezone(timezone.utc).date()
+        elif isinstance(learned_at, str):
+            try:
+                parsed_date = datetime.fromisoformat(learned_at.replace("Z", "+00:00"))
+                if parsed_date.tzinfo is None:
+                    parsed_date = parsed_date.replace(tzinfo=timezone.utc)
+                learned_day = parsed_date.astimezone(timezone.utc).date()
+            except ValueError:
+                continue
+        else:
+            continue
+
+        if first_day <= learned_day <= today:
+            day_key = learned_day.isoformat()
+            daily_counts[day_key] = daily_counts.get(day_key, 0) + 1
+
+    return {"daily_counts": daily_counts}
+
+
 @app.post("/api/topics/select")
 def select_topic(
     request: SelectTopicRequest,
@@ -363,6 +413,7 @@ def mark_topic_learned(
     user: dict[str, str] = Depends(get_current_user),
 ) -> dict[str, Any]:
     database = get_database()
+    learned_at = datetime.now(timezone.utc)
     result = database.topics.find_one_and_update(
         {
             "_id": user["id"],
@@ -374,7 +425,7 @@ def mark_topic_learned(
                     "learned_topics": {
                         "$concatArrays": [
                             {"$ifNull": ["$learned_topics", []]},
-                            ["$active_topic"],
+                            [{"$mergeObjects": ["$active_topic", {"learned_at": learned_at}]}],
                         ]
                     },
                     "active_topic": None,
@@ -386,3 +437,18 @@ def mark_topic_learned(
     if result is None or result.get("active_topic") is not None:
         raise HTTPException(status_code=404, detail="There is no active topic to mark as learned.")
     return {"topic": result["learned_topics"][-1]}
+
+
+@app.delete("/api/topics/learned/{topic_id}")
+def delete_learned_topic(
+    topic_id: str,
+    user: dict[str, str] = Depends(get_current_user),
+) -> dict[str, str]:
+    database = get_database()
+    result = database.topics.update_one(
+        {"_id": user["id"], "learned_topics.id": topic_id},
+        {"$pull": {"learned_topics": {"id": topic_id}}},
+    )
+    if result.modified_count != 1:
+        raise HTTPException(status_code=404, detail="That learned topic was not found.")
+    return {"message": "The learned topic has been deleted."}

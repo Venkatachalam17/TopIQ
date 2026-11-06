@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 const categories = [
   'Artificial Intelligence',
@@ -11,9 +11,66 @@ const categories = [
 ]
 
 const TOKEN_KEY = 'topiq-access-token'
+const GUIDE_KEY_PREFIX = 'topiq-guide-v2:'
+const walkthroughContent = {
+  generate: {
+    step: 1,
+    title: 'Spin your first topic',
+    description: 'Choose a subject above, then click Generate Topic to discover a focused idea.',
+    target: 'generate',
+  },
+  select: {
+    step: 2,
+    title: 'Choose what to learn',
+    description: 'When a topic appears, click Select Topic to add it to your Active Topics.',
+    target: 'select',
+  },
+  mark: {
+    step: 3,
+    title: 'Track your learning',
+    description: 'This is your active topic. After you have learned it, click Mark as Learned.',
+    target: 'mark',
+  },
+  'learned-nav': {
+    step: 4,
+    title: 'Visit Learned Topics',
+    description: 'Click Learned Topics in the navigation to see the topics you have completed.',
+    target: 'learned-nav',
+  },
+  delete: {
+    step: 5,
+    title: 'Your learning archive',
+    description: 'This section keeps your completed topics. You can remove one with its red Delete topic button. Click it to delete this walkthrough topic, or finish the tour without deleting it.',
+    target: 'delete',
+  },
+}
 
 const wait = (milliseconds) =>
   new Promise((resolve) => window.setTimeout(resolve, milliseconds))
+
+function getActivityWeeks(dailyCounts) {
+  const today = new Date()
+  const todayUtc = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()))
+  const start = new Date(todayUtc)
+  start.setUTCDate(start.getUTCDate() - 364 - start.getUTCDay())
+
+  return Array.from({ length: 53 }, (_, weekIndex) => {
+    const weekStart = new Date(start)
+    weekStart.setUTCDate(start.getUTCDate() + weekIndex * 7)
+    const days = Array.from({ length: 7 }, (_, dayIndex) => {
+      const date = new Date(weekStart)
+      date.setUTCDate(weekStart.getUTCDate() + dayIndex)
+      const dateKey = date.toISOString().slice(0, 10)
+      return {
+        date,
+        dateKey,
+        count: date <= todayUtc ? dailyCounts[dateKey] || 0 : null,
+      }
+    })
+    const firstOfMonth = days.find((day) => day.date.getUTCDate() === 1)
+    return { days, month: firstOfMonth?.date.toLocaleString('en', { month: 'short', timeZone: 'UTC' }) || '' }
+  })
+}
 
 async function apiRequest(path, { token, ...options } = {}) {
   const headers = new Headers(options.headers || {})
@@ -73,6 +130,7 @@ function App() {
   const [authMode, setAuthMode] = useState('login')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [authError, setAuthError] = useState('')
   const [authLoading, setAuthLoading] = useState(false)
   const [page, setPage] = useState('generate')
@@ -86,7 +144,19 @@ function App() {
   const [actionMessage, setActionMessage] = useState('')
   const [activeTopic, setActiveTopic] = useState(null)
   const [learnedTopics, setLearnedTopics] = useState([])
+  const [activityCounts, setActivityCounts] = useState({})
+  const [walkthroughStep, setWalkthroughStep] = useState(null)
+  const [walkthroughTopicId, setWalkthroughTopicId] = useState('')
+  const [walkthroughRect, setWalkthroughRect] = useState(null)
+  const [walkthroughTop, setWalkthroughTop] = useState(null)
+  const walkthroughCardRef = useRef(null)
+  const [deletingTopicId, setDeletingTopicId] = useState('')
   const [listLoading, setListLoading] = useState(false)
+  const activityWeeks = useMemo(() => getActivityWeeks(activityCounts), [activityCounts])
+  const activityTotal = useMemo(
+    () => Object.values(activityCounts).reduce((total, count) => total + count, 0),
+    [activityCounts],
+  )
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -132,16 +202,92 @@ function App() {
   }, [token])
 
   useEffect(() => {
+    if (!user?.email) {
+      setWalkthroughStep(null)
+      setWalkthroughTopicId('')
+      return
+    }
+    try {
+      setWalkthroughStep(window.localStorage.getItem(`${GUIDE_KEY_PREFIX}${user.email}`) === 'true' ? null : 'generate')
+    } catch (storageError) {
+      console.warn('Could not read the walkthrough preference.', storageError)
+      setWalkthroughStep('generate')
+    }
+  }, [user?.email])
+
+  useEffect(() => {
+    if (!walkthroughStep || !user) {
+      setWalkthroughRect(null)
+      setWalkthroughTop(null)
+      return
+    }
+
+    let frame = 0
+    const updateSpotlight = () => {
+      const target = document.querySelector(`[data-walkthrough-target="${walkthroughStep}"]`)
+      if (!target) {
+        setWalkthroughRect(null)
+        setWalkthroughTop(null)
+        return
+      }
+
+      const rect = target.getBoundingClientRect()
+      setWalkthroughRect({
+        top: rect.top,
+        left: rect.left,
+        width: rect.width,
+        height: rect.height,
+      })
+      const cardHeight = walkthroughCardRef.current?.getBoundingClientRect().height || 180
+      const preferredTop = rect.top > window.innerHeight / 2
+        ? Math.max(16, rect.top - cardHeight - 16)
+        : rect.bottom + 16
+      const top = Math.max(16, Math.min(window.innerHeight - cardHeight - 16, preferredTop))
+      setWalkthroughTop(top)
+    }
+
+    const target = document.querySelector(`[data-walkthrough-target="${walkthroughStep}"]`)
+    target?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+    frame = window.requestAnimationFrame(updateSpotlight)
+    const onViewportChange = () => {
+      window.cancelAnimationFrame(frame)
+      frame = window.requestAnimationFrame(updateSpotlight)
+    }
+    window.addEventListener('resize', onViewportChange)
+    window.addEventListener('scroll', onViewportChange, true)
+    return () => {
+      window.cancelAnimationFrame(frame)
+      window.removeEventListener('resize', onViewportChange)
+      window.removeEventListener('scroll', onViewportChange, true)
+    }
+  }, [walkthroughStep, user, page, topic, activeTopic, learnedTopics, listLoading])
+
+  useEffect(() => {
+    if (!walkthroughStep) return undefined
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') finishWalkthrough()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [walkthroughStep])
+
+  useEffect(() => {
     if (!token || (page !== 'active' && page !== 'learned')) return
     let cancelled = false
     setListLoading(true)
     setActionError('')
-    const endpoint = page === 'active' ? '/api/topics/active' : '/api/topics/learned'
-    apiRequest(endpoint, { token })
-      .then((data) => {
+    const requests = page === 'active'
+      ? Promise.all([
+        apiRequest('/api/topics/active', { token }),
+        apiRequest('/api/topics/activity', { token }),
+      ])
+      : Promise.all([apiRequest('/api/topics/learned', { token })])
+    requests
+      .then(([data, activity]) => {
         if (cancelled) return
         if (page === 'active') setActiveTopic(data.topic)
         else setLearnedTopics(data.topics)
+        if (activity) setActivityCounts(activity.daily_counts)
       })
       .catch((requestError) => {
         if (!cancelled) setActionError(requestError.message)
@@ -217,6 +363,7 @@ function App() {
       ])
       setTopic(data)
       setRecentTopics((previous) => [...previous, data.topic].slice(-10))
+      if (walkthroughStep === 'generate') setWalkthroughStep('select')
     } catch (requestError) {
       setError(requestError instanceof TypeError
         ? 'Could not reach TopIQ. Make sure the backend server is running.'
@@ -238,6 +385,11 @@ function App() {
       })
       setActiveTopic(data.topic)
       setActionMessage('Added to your Active Topics.')
+      if (walkthroughStep === 'select') {
+        setWalkthroughTopicId(data.topic.id)
+        setPage('active')
+        setWalkthroughStep('mark')
+      }
     } catch (requestError) {
       setActionError(requestError.message)
     }
@@ -248,13 +400,86 @@ function App() {
     setActionError('')
     setActionMessage('')
     try {
-      await apiRequest('/api/topics/learned', {
+      const data = await apiRequest('/api/topics/learned', {
         token,
         method: 'POST',
         body: JSON.stringify({ topic_id: activeTopic.id }),
       })
+      const learnedDate = new Date(data.topic.learned_at).toISOString().slice(0, 10)
+      setActivityCounts((counts) => ({
+        ...counts,
+        [learnedDate]: (counts[learnedDate] || 0) + 1,
+      }))
       setActiveTopic(null)
       setActionMessage('Moved to Learned Topics.')
+      if (walkthroughStep === 'mark') setWalkthroughStep('learned-nav')
+    } catch (requestError) {
+      setActionError(requestError.message)
+    }
+  }
+
+  async function deleteLearnedTopic(topicId) {
+    if (deletingTopicId) return
+    setDeletingTopicId(topicId)
+    setActionError('')
+    setActionMessage('')
+    try {
+      await apiRequest(`/api/topics/learned/${encodeURIComponent(topicId)}`, {
+        token,
+        method: 'DELETE',
+      })
+      setLearnedTopics((topics) => topics.filter((learned) => learned.id !== topicId))
+      setActionMessage('Topic deleted from your learned topics.')
+      if (walkthroughStep === 'delete' && topicId === walkthroughTopicId) finishWalkthrough()
+    } catch (requestError) {
+      setActionError(requestError.message)
+    } finally {
+      setDeletingTopicId('')
+    }
+  }
+
+  function finishWalkthrough() {
+    if (!user?.email) return
+    try {
+      window.localStorage.setItem(`${GUIDE_KEY_PREFIX}${user.email}`, 'true')
+    } catch (storageError) {
+      console.warn('Could not save the walkthrough preference.', storageError)
+    }
+    setWalkthroughStep(null)
+    setWalkthroughTopicId('')
+  }
+
+  function navigateTo(pageName) {
+    setPage(pageName)
+    if (walkthroughStep === 'learned-nav' && pageName === 'learned') {
+      setWalkthroughStep('delete')
+    }
+  }
+
+  async function deleteAccount() {
+    const confirmed = window.confirm(
+      'Permanently delete your TopIQ account, active topic, and all learned topics? This cannot be undone.',
+    )
+    if (!confirmed) return
+    setActionError('')
+    try {
+      await apiRequest('/api/auth/account', { token, method: 'DELETE' })
+      try {
+        window.localStorage.removeItem(TOKEN_KEY)
+        window.localStorage.removeItem(`${GUIDE_KEY_PREFIX}${user.email}`)
+      } catch (storageError) {
+        console.warn('Could not clear local account data after deletion.', storageError)
+      }
+      setToken('')
+      setUser(null)
+      setPage('generate')
+      setTopic(null)
+      setActiveTopic(null)
+      setLearnedTopics([])
+      setActivityCounts({})
+      setActionMessage('')
+      setWalkthroughStep(null)
+      setWalkthroughTopicId('')
     } catch (requestError) {
       setActionError(requestError.message)
     }
@@ -273,9 +498,16 @@ function App() {
         <div className="header-actions">
           {user && (
             <nav className="app-nav" aria-label="Your topics">
-              <button className={page === 'generate' ? 'active' : ''} onClick={() => setPage('generate')}>Discover</button>
-              <button className={page === 'active' ? 'active' : ''} onClick={() => setPage('active')}>Active Topics</button>
-              <button className={page === 'learned' ? 'active' : ''} onClick={() => setPage('learned')}>Learned Topics</button>
+              <button className={page === 'generate' ? 'active' : ''} onClick={() => navigateTo('generate')}>Discover</button>
+              <button className={page === 'active' ? 'active' : ''} onClick={() => navigateTo('active')}>Active Topics</button>
+              <button
+                className={page === 'learned' ? 'active' : ''}
+                onClick={() => navigateTo('learned')}
+                data-walkthrough-target="learned-nav"
+              >
+                Learned Topics
+              </button>
+              <button className="delete-account-button" onClick={deleteAccount}>Delete account</button>
               <button className="logout-button" onClick={logOut}>Log out</button>
             </nav>
           )}
@@ -316,18 +548,39 @@ function App() {
                 placeholder="Email address"
               />
               <label className="sr-only" htmlFor="account-password">Password</label>
-              <input
-                id="account-password"
-                className="category-input auth-input"
-                type="password"
-                autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
-                required
-                minLength={8}
-                maxLength={128}
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                placeholder="Password (at least 8 characters)"
-              />
+              <div className="password-field">
+                <input
+                  id="account-password"
+                  className="category-input auth-input"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+                  required
+                  minLength={8}
+                  maxLength={128}
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder="Password (at least 8 characters)"
+                />
+                <button
+                  className="password-toggle"
+                  type="button"
+                  onClick={() => setShowPassword((visible) => !visible)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
+                  title={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showPassword ? (
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A10.7 10.7 0 0 1 12 5c5.5 0 9 7 9 7a15 15 0 0 1-3.1 3.8M6.2 6.2C3.9 7.8 3 12 3 12s3.5 7 9 7a10 10 0 0 0 3-.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <path d="M3 12s3.5-7 9-7 9 7 9 7-3.5 7-9 7-9-7-9-7Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+                      <circle cx="12" cy="12" r="2.5" stroke="currentColor" strokeWidth="1.7" />
+                    </svg>
+                  )}
+                </button>
+              </div>
               {authError && <p className="inline-error" role="alert">{authError}</p>}
               <button className="generate-button auth-submit" type="submit" disabled={authLoading}>
                 {authLoading ? 'Please wait...' : authMode === 'register' ? 'Create Account' : 'Log In'}
@@ -338,6 +591,7 @@ function App() {
                 <button type="button" onClick={() => {
                   setAuthMode((mode) => mode === 'login' ? 'register' : 'login')
                   setAuthError('')
+                  setShowPassword(false)
                 }}>
                   {authMode === 'register' ? 'Log in' : 'Create an account'}
                 </button>
@@ -385,6 +639,7 @@ function App() {
                 type="button"
                 onClick={generateTopic}
                 disabled={loading || !selectedCategory}
+                data-walkthrough-target="generate"
               >
                 <SparkleMark />
                 {loading ? 'Finding your next topic...' : topic ? 'Generate Another Topic' : 'Generate Topic'}
@@ -415,7 +670,12 @@ function App() {
                     <div className="result-footer">
                       <span /> Freshly picked for your curious mind
                     </div>
-                    <button className="topic-action-button" type="button" onClick={selectTopic}>
+                    <button
+                      className="topic-action-button"
+                      type="button"
+                      onClick={selectTopic}
+                      data-walkthrough-target="select"
+                    >
                       Select Topic
                     </button>
                   </article>
@@ -461,7 +721,12 @@ function App() {
                     <h2>{activeTopic.topic}</h2>
                     <p>{activeTopic.explanation}</p>
                     <div className="result-footer"><span /> Your active learning topic</div>
-                    <button className="topic-action-button" type="button" onClick={markAsLearned}>
+                    <button
+                      className="topic-action-button"
+                      type="button"
+                      onClick={markAsLearned}
+                      data-walkthrough-target="mark"
+                    >
                       Mark as Learned
                     </button>
                   </article>
@@ -475,7 +740,7 @@ function App() {
               ) : learnedTopics.length ? (
                 <div className="learned-list">
                   {learnedTopics.slice().reverse().map((learned) => (
-                    <article className="topic-result saved-topic" key={learned.id}>
+                    <article className="topic-result saved-topic learned-topic" key={learned.id}>
                       <div className="result-topline">
                         <span className="result-badge"><SparkleMark /> LEARNED</span>
                         <span className="topic-category">{learned.category}</span>
@@ -483,6 +748,15 @@ function App() {
                       <h2>{learned.topic}</h2>
                       <p>{learned.explanation}</p>
                       <div className="result-footer"><span /> Added to your learned topics</div>
+                      <button
+                        className="topic-delete-button"
+                        type="button"
+                        onClick={() => deleteLearnedTopic(learned.id)}
+                        disabled={Boolean(deletingTopicId)}
+                        data-walkthrough-target={walkthroughStep === 'delete' && learned.id === walkthroughTopicId ? 'delete' : undefined}
+                      >
+                        {deletingTopicId === learned.id ? 'Deleting...' : 'Delete topic'}
+                      </button>
                     </article>
                   ))}
                 </div>
@@ -494,12 +768,100 @@ function App() {
               )}
               {actionMessage && <p className="inline-success" role="status">{actionMessage}</p>}
             </section>
+            {page === 'active' && (
+              <section className="generator activity-panel" aria-label="Learning activity">
+                <div className="activity-heading">
+                  <div><p className="field-label">YOUR CONSISTENCY</p><h2>Learning activity</h2></div>
+                  <span>{activityTotal} topics learned in the past year</span>
+                </div>
+                <div className="activity-scroll">
+                  <div className="activity-months" aria-hidden="true">
+                    {activityWeeks.map((week, index) => (
+                      <span key={index}>{week.month}</span>
+                    ))}
+                  </div>
+                  <div className="activity-grid" role="group" aria-label="Daily learned topics over the last year">
+                    {activityWeeks.map((week, weekIndex) => (
+                      <div className="activity-week" key={weekIndex}>
+                        {week.days.map((day) => (
+                          <span
+                            key={day.dateKey}
+                            className={`activity-day ${day.count === null ? 'activity-future' : `activity-level-${Math.min(day.count, 4)}`}`}
+                            title={day.count === null ? '' : `${day.count} ${day.count === 1 ? 'topic' : 'topics'} learned on ${day.date.toLocaleDateString('en', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}`}
+                            aria-label={day.count === null ? undefined : `${day.count} ${day.count === 1 ? 'topic' : 'topics'} learned on ${day.dateKey}`}
+                          />
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="activity-legend"><span>Less</span>{[0, 1, 2, 3, 4].map((level) => <i className={`activity-day activity-level-${level}`} key={level} />)}<span>More</span></div>
+              </section>
+            )}
           </>
         )}
       </main>
       <footer className="app-footer">
-        <span>MADE FOR THE CURIOUS</span>
+        <span>MADE BY LYCAN</span>
       </footer>
+      {walkthroughStep && user && !checkingSession && (
+        <div className="walkthrough-layer">
+          {walkthroughRect ? (
+            <>
+              <div className="walkthrough-shade walkthrough-shade-top" style={{ height: Math.max(0, walkthroughRect.top - 8) }} />
+              <div className="walkthrough-shade walkthrough-shade-bottom" style={{ top: walkthroughRect.top + walkthroughRect.height + 8 }} />
+              <div
+                className="walkthrough-shade walkthrough-shade-left"
+                style={{ top: Math.max(0, walkthroughRect.top - 8), left: 0, width: Math.max(0, walkthroughRect.left - 8), height: walkthroughRect.height + 16 }}
+              />
+              <div
+                className="walkthrough-shade walkthrough-shade-right"
+                style={{ top: Math.max(0, walkthroughRect.top - 8), left: walkthroughRect.left + walkthroughRect.width + 8, height: walkthroughRect.height + 16 }}
+              />
+              <div
+                className="walkthrough-spotlight"
+                style={{
+                  top: Math.max(0, walkthroughRect.top - 8),
+                  left: Math.max(0, walkthroughRect.left - 8),
+                  width: walkthroughRect.width + 16,
+                  height: walkthroughRect.height + 16,
+                }}
+                aria-hidden="true"
+              />
+            </>
+          ) : (
+            <div className="walkthrough-shade walkthrough-shade-full" />
+          )}
+          <section
+            className={`walkthrough-card ${walkthroughTop === null ? 'is-centered' : ''}`}
+            key={walkthroughStep}
+            ref={walkthroughCardRef}
+            style={{ top: walkthroughTop === null ? undefined : walkthroughTop }}
+            aria-label="Interactive first-time walkthrough"
+          >
+            <div className="walkthrough-card-topline">
+              <span>YOUR FIRST LEARNING JOURNEY</span>
+              <span>STEP {walkthroughContent[walkthroughStep].step} OF 5</span>
+            </div>
+            <div className="walkthrough-progress" aria-hidden="true">
+              <span style={{ width: `${walkthroughContent[walkthroughStep].step * 20}%` }} />
+            </div>
+            <h2>{walkthroughContent[walkthroughStep].title}</h2>
+            <p>{walkthroughContent[walkthroughStep].description}</p>
+            <div className="walkthrough-card-actions">
+              {walkthroughStep === 'delete' && (
+                <button className="walkthrough-finish" type="button" onClick={finishWalkthrough}>
+                  Finish without deleting
+                </button>
+              )}
+              {walkthroughStep !== 'delete' && (
+                <span className="walkthrough-hint">Follow the highlighted control to continue</span>
+              )}
+              <button className="guide-dismiss" type="button" onClick={finishWalkthrough}>Skip tour</button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   )
 }
