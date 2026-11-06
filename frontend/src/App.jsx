@@ -110,6 +110,17 @@ function ThemeIcon({ theme }) {
   )
 }
 
+function PasswordInput({ id, label, value, onChange, autoComplete, minLength }) {
+  return (
+    <>
+      <label htmlFor={id}>{label}</label>
+      <input id={id} className="category-input auth-input" type="password" autoComplete={autoComplete}
+        required minLength={minLength} maxLength={128} value={value}
+        onChange={(event) => onChange(event.target.value)} />
+    </>
+  )
+}
+
 function App() {
   const [theme, setTheme] = useState(() => {
     try {
@@ -128,8 +139,15 @@ function App() {
   const [user, setUser] = useState(null)
   const [checkingSession, setCheckingSession] = useState(Boolean(token))
   const [authMode, setAuthMode] = useState('login')
+  const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmNewPassword, setConfirmNewPassword] = useState('')
+  const [passwordLoading, setPasswordLoading] = useState(false)
+  const [passwordError, setPasswordError] = useState('')
+  const [passwordMessage, setPasswordMessage] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [authError, setAuthError] = useState('')
   const [authLoading, setAuthLoading] = useState(false)
@@ -151,6 +169,10 @@ function App() {
   const [walkthroughTop, setWalkthroughTop] = useState(null)
   const walkthroughCardRef = useRef(null)
   const [deletingTopicId, setDeletingTopicId] = useState('')
+  const [confirmation, setConfirmation] = useState(null)
+  const [confirmationAcknowledged, setConfirmationAcknowledged] = useState(false)
+  const [confirmationLoading, setConfirmationLoading] = useState(false)
+  const [confirmationError, setConfirmationError] = useState('')
   const [listLoading, setListLoading] = useState(false)
   const activityWeeks = useMemo(() => getActivityWeeks(activityCounts), [activityCounts])
   const activityTotal = useMemo(
@@ -309,7 +331,9 @@ function App() {
     try {
       const data = await apiRequest(`/api/auth/${authMode === 'register' ? 'register' : 'login'}`, {
         method: 'POST',
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify(authMode === 'register'
+          ? { username, email, password }
+          : { email, password }),
       })
       try {
         window.localStorage.setItem(TOKEN_KEY, data.access_token)
@@ -317,7 +341,7 @@ function App() {
         throw new Error('Could not save your login session in this browser.')
       }
       setToken(data.access_token)
-      setUser({ email: data.email })
+      setUser({ username: data.username, email: data.email })
       setPassword('')
     } catch (requestError) {
       setAuthError(requestError instanceof TypeError
@@ -418,26 +442,6 @@ function App() {
     }
   }
 
-  async function deleteLearnedTopic(topicId) {
-    if (deletingTopicId) return
-    setDeletingTopicId(topicId)
-    setActionError('')
-    setActionMessage('')
-    try {
-      await apiRequest(`/api/topics/learned/${encodeURIComponent(topicId)}`, {
-        token,
-        method: 'DELETE',
-      })
-      setLearnedTopics((topics) => topics.filter((learned) => learned.id !== topicId))
-      setActionMessage('Topic deleted from your learned topics.')
-      if (walkthroughStep === 'delete' && topicId === walkthroughTopicId) finishWalkthrough()
-    } catch (requestError) {
-      setActionError(requestError.message)
-    } finally {
-      setDeletingTopicId('')
-    }
-  }
-
   function finishWalkthrough() {
     if (!user?.email) return
     try {
@@ -456,32 +460,80 @@ function App() {
     }
   }
 
-  async function deleteAccount() {
-    const confirmed = window.confirm(
-      'Permanently delete your TopIQ account, active topic, and all learned topics? This cannot be undone.',
-    )
-    if (!confirmed) return
+  function requestConfirmation(nextConfirmation) {
+    setConfirmation(nextConfirmation)
+    setConfirmationAcknowledged(false)
+    setConfirmationError('')
+  }
+
+  async function confirmDestructiveAction(event) {
+    event.preventDefault()
+    if (!confirmation || !confirmationAcknowledged || confirmationLoading) return
+    setConfirmationLoading(true)
+    setConfirmationError('')
     setActionError('')
+    if (confirmation.kind === 'topic') setDeletingTopicId(confirmation.id)
     try {
-      await apiRequest('/api/auth/account', { token, method: 'DELETE' })
-      try {
-        window.localStorage.removeItem(TOKEN_KEY)
-        window.localStorage.removeItem(`${GUIDE_KEY_PREFIX}${user.email}`)
-      } catch (storageError) {
-        console.warn('Could not clear local account data after deletion.', storageError)
+      if (confirmation.kind === 'topic') {
+        await apiRequest(`/api/topics/learned/${encodeURIComponent(confirmation.id)}`, {
+          token,
+          method: 'DELETE',
+        })
+        setLearnedTopics((topics) => topics.filter((learned) => learned.id !== confirmation.id))
+        setActionMessage('Topic deleted from your learned topics.')
+        if (walkthroughStep === 'delete' && confirmation.id === walkthroughTopicId) finishWalkthrough()
+      } else {
+        await apiRequest('/api/auth/account', { token, method: 'DELETE' })
+        try {
+          window.localStorage.removeItem(TOKEN_KEY)
+          window.localStorage.removeItem(`${GUIDE_KEY_PREFIX}${user.email}`)
+        } catch (storageError) {
+          console.warn('Could not clear local account data after deletion.', storageError)
+        }
+        setToken('')
+        setUser(null)
+        setPage('generate')
+        setTopic(null)
+        setActiveTopic(null)
+        setLearnedTopics([])
+        setActivityCounts({})
+        setActionMessage('')
+        setWalkthroughStep(null)
+        setWalkthroughTopicId('')
       }
-      setToken('')
-      setUser(null)
-      setPage('generate')
-      setTopic(null)
-      setActiveTopic(null)
-      setLearnedTopics([])
-      setActivityCounts({})
-      setActionMessage('')
-      setWalkthroughStep(null)
-      setWalkthroughTopicId('')
+      setConfirmation(null)
+      setConfirmationAcknowledged(false)
     } catch (requestError) {
-      setActionError(requestError.message)
+      setConfirmationError(requestError.message)
+    } finally {
+      setConfirmationLoading(false)
+      setDeletingTopicId('')
+    }
+  }
+
+  async function changePassword(event) {
+    event.preventDefault()
+    setPasswordError('')
+    setPasswordMessage('')
+    if (newPassword !== confirmNewPassword) {
+      setPasswordError('Your new password and confirmation do not match.')
+      return
+    }
+    setPasswordLoading(true)
+    try {
+      const data = await apiRequest('/api/auth/password', {
+        token,
+        method: 'PUT',
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+      })
+      setPasswordMessage(data.message)
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmNewPassword('')
+    } catch (requestError) {
+      setPasswordError(requestError.message)
+    } finally {
+      setPasswordLoading(false)
     }
   }
 
@@ -497,7 +549,7 @@ function App() {
         </a>
         <div className="header-actions">
           {user && (
-            <nav className="app-nav" aria-label="Your topics">
+            <nav className="app-nav" aria-label="Main navigation">
               <button className={page === 'generate' ? 'active' : ''} onClick={() => navigateTo('generate')}>Discover</button>
               <button className={page === 'active' ? 'active' : ''} onClick={() => navigateTo('active')}>Active Topics</button>
               <button
@@ -507,7 +559,18 @@ function App() {
               >
                 Learned Topics
               </button>
-              <button className="delete-account-button" onClick={deleteAccount}>Delete account</button>
+              <button
+                className={`profile-nav-button ${page === 'profile' ? 'active' : ''}`}
+                type="button"
+                onClick={() => navigateTo('profile')}
+                aria-label="Profile"
+                title="Profile"
+              >
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle cx="12" cy="8" r="3.3" stroke="currentColor" strokeWidth="1.7" />
+                  <path d="M5.2 20c.5-3.3 3.2-5.3 6.8-5.3s6.3 2 6.8 5.3" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+                </svg>
+              </button>
               <button className="logout-button" onClick={logOut}>Log out</button>
             </nav>
           )}
@@ -535,6 +598,23 @@ function App() {
             <p className="intro">Log in or create an account to save your learning journey.</p>
             <form className="generator auth-panel" onSubmit={submitAuth}>
               <div className="field-label">{authMode === 'register' ? 'CREATE YOUR ACCOUNT' : 'LOG IN TO TOPIQ'}</div>
+              {authMode === 'register' && (
+                <>
+                  <label className="sr-only" htmlFor="account-username">Username</label>
+                  <input
+                    id="account-username"
+                    className="category-input auth-input"
+                    type="text"
+                    autoComplete="username"
+                    required
+                    minLength={2}
+                    maxLength={40}
+                    value={username}
+                    onChange={(event) => setUsername(event.target.value)}
+                    placeholder="Username"
+                  />
+                </>
+              )}
               <label className="sr-only" htmlFor="account-email">Email</label>
               <input
                 id="account-email"
@@ -597,6 +677,47 @@ function App() {
                 </button>
               </p>
             </form>
+          </>
+        ) : page === 'profile' ? (
+          <>
+            <div className="eyebrow"><span /> YOUR TOPIQ ACCOUNT</div>
+            <h1>Your <span>Profile</span></h1>
+            <p className="intro">Manage your account details and password.</p>
+            <section className="generator profile-panel" aria-label="Profile details">
+              <div className="field-label">ACCOUNT DETAILS</div>
+              <div className="profile-details">
+                <div>
+                  <span>Username</span>
+                  <strong>{user.username || user.email.split('@')[0]}</strong>
+                </div>
+                <div>
+                  <span>Email address</span>
+                  <strong>{user.email}</strong>
+                </div>
+              </div>
+            </section>
+            <form className="generator profile-panel password-change-form" onSubmit={changePassword}>
+              <div className="field-label">CHANGE PASSWORD</div>
+              {[
+                ['current-password', 'Current password', currentPassword, setCurrentPassword, 'current-password'],
+                ['new-password', 'New password', newPassword, setNewPassword, 'new-password', 8],
+                ['confirm-new-password', 'Confirm new password', confirmNewPassword, setConfirmNewPassword, 'new-password', 8],
+              ].map(([id, label, value, onChange, autoComplete, minLength]) => (
+                <PasswordInput key={id} {...{ id, label, value, onChange, autoComplete, minLength }} />
+              ))}
+              {passwordError && <p className="inline-error" role="alert">{passwordError}</p>}
+              {passwordMessage && <p className="inline-success" role="status">{passwordMessage}</p>}
+              <button className="generate-button auth-submit" type="submit" disabled={passwordLoading}>
+                {passwordLoading ? 'Updating password...' : 'Update password'}
+              </button>
+            </form>
+            <section className="generator profile-panel danger-zone" aria-label="Delete account">
+              <div className="field-label">DANGER ZONE</div>
+              <p>Deleting your account permanently removes your profile and all active and learned topics.</p>
+              <button className="account-delete-button" type="button" onClick={() => requestConfirmation({ kind: 'account' })}>
+                Delete account
+              </button>
+            </section>
           </>
         ) : page === 'generate' ? (
           <>
@@ -751,7 +872,7 @@ function App() {
                       <button
                         className="topic-delete-button"
                         type="button"
-                        onClick={() => deleteLearnedTopic(learned.id)}
+                        onClick={() => requestConfirmation({ kind: 'topic', id: learned.id, title: learned.topic })}
                         disabled={Boolean(deletingTopicId)}
                         data-walkthrough-target={walkthroughStep === 'delete' && learned.id === walkthroughTopicId ? 'delete' : undefined}
                       >
@@ -804,6 +925,52 @@ function App() {
       <footer className="app-footer">
         <span>MADE BY LYCAN</span>
       </footer>
+      {confirmation && (
+        <div className="confirmation-backdrop">
+          <form
+            className="confirmation-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="confirmation-title"
+            onSubmit={confirmDestructiveAction}
+          >
+            <div className="confirmation-icon" aria-hidden="true">!</div>
+            <h2 id="confirmation-title">
+              {confirmation.kind === 'account' ? 'Delete your account?' : 'Delete this topic?'}
+            </h2>
+            <p>
+              {confirmation.kind === 'account'
+                ? 'Your account and all learning data will be permanently deleted. You cannot undo this action.'
+                : <>“{confirmation.title}” will be permanently removed from your learned topics.</>}
+            </p>
+            <label className="confirmation-acknowledgement">
+              <input
+                type="checkbox"
+                checked={confirmationAcknowledged}
+                onChange={(event) => setConfirmationAcknowledged(event.target.checked)}
+              />
+              <span>I understand this action cannot be undone.</span>
+            </label>
+            {confirmationError && <p className="inline-error" role="alert">{confirmationError}</p>}
+            <div className="confirmation-actions">
+              <button
+                className="confirmation-cancel"
+                type="button"
+                onClick={() => {
+                  setConfirmation(null)
+                  setConfirmationAcknowledged(false)
+                }}
+                disabled={confirmationLoading}
+              >
+                Cancel
+              </button>
+              <button className="confirmation-delete" type="submit" disabled={!confirmationAcknowledged || confirmationLoading}>
+                {confirmationLoading ? 'Deleting...' : 'Delete permanently'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
       {walkthroughStep && user && !checkingSession && (
         <div className="walkthrough-layer">
           {walkthroughRect ? (

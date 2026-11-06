@@ -28,7 +28,7 @@ app = FastAPI(title="TOPIQ API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-    allow_methods=["GET", "POST", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
@@ -41,6 +41,23 @@ mongo_database: Any | None = None
 class Credentials(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
+
+
+class RegistrationCredentials(Credentials):
+    username: str = Field(min_length=2, max_length=40)
+
+    @field_validator("username")
+    @classmethod
+    def username_must_not_be_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Please enter a username.")
+        return value
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class GenerateRequest(BaseModel):
@@ -123,11 +140,12 @@ def create_access_token(user_id: str) -> str:
     )
 
 
-def build_auth_response(user_id: str, email: str) -> dict[str, str]:
+def build_auth_response(user_id: str, email: str, username: str) -> dict[str, str]:
     return {
         "access_token": create_access_token(user_id),
         "token_type": "bearer",
         "email": email,
+        "username": username,
     }
 
 
@@ -151,7 +169,7 @@ def get_current_user(
         raise HTTPException(status_code=401, detail="Invalid login session.")
 
     database = get_database()
-    user = database.users.find_one({"_id": user_id}, {"email": 1})
+    user = database.users.find_one({"_id": user_id}, {"email": 1, "username": 1})
     if user is None:
         raise HTTPException(status_code=401, detail="This account no longer exists.")
     database.topics.update_one(
@@ -159,7 +177,8 @@ def get_current_user(
         {"$setOnInsert": {"active_topic": None, "learned_topics": []}},
         upsert=True,
     )
-    return {"id": user_id, "email": user["email"]}
+    username = user.get("username") or user["email"].split("@", 1)[0]
+    return {"id": user_id, "email": user["email"], "username": username}
 
 
 @app.get("/health")
@@ -168,9 +187,10 @@ def health_check() -> dict[str, str]:
 
 
 @app.post("/api/auth/register")
-def register(credentials: Credentials) -> dict[str, str]:
+def register(credentials: RegistrationCredentials) -> dict[str, str]:
     database = get_database()
     email = str(credentials.email).strip().lower()
+    username = credentials.username.strip()
     user_id = str(uuid.uuid4())
     access_token = create_access_token(user_id)
     try:
@@ -178,6 +198,7 @@ def register(credentials: Credentials) -> dict[str, str]:
             {
                 "_id": user_id,
                 "email": email,
+                "username": username,
                 "password_hash": password_hasher.hash(credentials.password),
                 "created_at": datetime.now(timezone.utc),
             }
@@ -188,7 +209,12 @@ def register(credentials: Credentials) -> dict[str, str]:
     database.topics.insert_one(
         {"_id": user_id, "active_topic": None, "learned_topics": []}
     )
-    return {"access_token": access_token, "token_type": "bearer", "email": email}
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "email": email,
+        "username": username,
+    }
 
 
 @app.post("/api/auth/login")
@@ -208,12 +234,50 @@ def login(credentials: Credentials) -> dict[str, str]:
         {"$setOnInsert": {"active_topic": None, "learned_topics": []}},
         upsert=True,
     )
-    return build_auth_response(user["_id"], user["email"])
+    username = user.get("username") or user["email"].split("@", 1)[0]
+    return build_auth_response(user["_id"], user["email"], username)
 
 
 @app.get("/api/auth/me")
 def current_user(user: dict[str, str] = Depends(get_current_user)) -> dict[str, str]:
-    return {"email": user["email"]}
+    return {"email": user["email"], "username": user["username"]}
+
+
+@app.put("/api/auth/password")
+def change_password(
+    request: ChangePasswordRequest,
+    user: dict[str, str] = Depends(get_current_user),
+) -> dict[str, str]:
+    if request.current_password == request.new_password:
+        raise HTTPException(
+            status_code=400,
+            detail="Your new password must be different from your current password.",
+        )
+
+    database = get_database()
+    account = database.users.find_one({"_id": user["id"]}, {"password_hash": 1})
+    if account is None:
+        raise HTTPException(status_code=404, detail="This account no longer exists.")
+    try:
+        password_hasher.verify(account["password_hash"], request.current_password)
+    except VerificationError as exc:
+        raise HTTPException(status_code=400, detail="Your current password is incorrect.") from exc
+
+    try:
+        result = database.users.update_one(
+            {"_id": user["id"]},
+            {"$set": {"password_hash": password_hasher.hash(request.new_password)}},
+        )
+    except PyMongoError as exc:
+        logger.error("Password update failed (type=%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Could not update your password. Please try again.",
+        ) from exc
+
+    if result.matched_count != 1:
+        raise HTTPException(status_code=404, detail="This account no longer exists.")
+    return {"message": "Your password has been updated successfully."}
 
 
 @app.delete("/api/auth/account")
