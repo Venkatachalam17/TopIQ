@@ -1,6 +1,6 @@
 # TOPIQ
 
-TOPIQ generates fresh learning topics with Gemini and lets users track one active topic and their learned topics using MongoDB.
+TOPIQ generates fresh, difficulty-matched learning topics with Gemini and lets users track one active topic and their learned topics using MongoDB. The profile includes a user-specific learning analytics dashboard.
 
 ## Requirements
 
@@ -110,10 +110,10 @@ The frontend reads `VITE_API_BASE_URL` at build time, so redeploy it after chang
 
 ## Use
 
-Register or log in and follow the interactive first-time walkthrough: it highlights the controls as you generate and select a topic, mark it learned, visit Learned Topics, and see how to delete a topic. The walkthrough can be skipped, and its final step can be completed without deleting your topic. The Active Topics page also shows your daily learning activity for the past year. You can permanently delete your account and its learning data from the navigation.
+Register or log in, choose Beginner, Intermediate, or Advanced when generating a topic, and follow the interactive first-time walkthrough. It highlights how to generate and select a topic, mark it learned, visit Learned Topics, and delete a topic. The walkthrough can be skipped, and its final step can be completed without deleting your topic. Active Topics shows daily learning activity for the past year, and your profile shows learned-topic totals and a difficulty distribution chart. You can permanently delete your account and its learning data from the navigation.
 
 ## API
 
-The backend exposes registration and login routes under `/api/auth`, topic generation at `/api/generate`, and active, learned, and activity routes under `/api/topics`. Authenticated users can delete a learned topic or permanently delete their account. Requests other than registration and login require the bearer token returned by authentication.
+The backend exposes registration and login routes under `/api/auth`, topic generation at `/api/generate`, and active, learned, activity, and difficulty analytics routes under `/api/topics`. Generation accepts a `difficulty` value of `Beginner`, `Intermediate`, or `Advanced` (defaulting to `Intermediate`). Authenticated users can delete a learned topic or permanently delete their account. Requests other than registration and login require the bearer token returned by authentication.
 
-MongoDB stores user accounts (with Argon2 password hashes) in `users` and each user's active/learned topic state in `topics`. No plaintext passwords are stored.
+MongoDB stores user accounts (with Argon2 password hashes) in `users` and each user's active/learned topic state, including difficulty, in `topics`. Older topics without a difficulty are returned and counted as Intermediate. No plaintext passwords are stored.

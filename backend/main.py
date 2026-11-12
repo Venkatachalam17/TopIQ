@@ -5,7 +5,7 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import jwt
 from argon2 import PasswordHasher
@@ -70,6 +70,7 @@ class ChangePasswordRequest(BaseModel):
 
 class GenerateRequest(BaseModel):
     category: str = Field(min_length=1, max_length=100)
+    difficulty: Literal["Beginner", "Intermediate", "Advanced"] = "Intermediate"
     exclude_topics: list[str] = Field(default_factory=list, max_length=10)
 
     @field_validator("category")
@@ -89,6 +90,13 @@ class GenerateRequest(BaseModel):
 class TopicResponse(BaseModel):
     topic: str = Field(min_length=1, max_length=120)
     explanation: str = Field(min_length=1, max_length=400)
+    difficulty: Literal["Beginner", "Intermediate", "Advanced"] = "Intermediate"
+
+
+class GeneratedTopicContent(BaseModel):
+    topic: str = Field(min_length=1, max_length=120)
+    explanation: str = Field(min_length=1, max_length=400)
+    difficulty: Literal["Beginner", "Intermediate", "Advanced"]
 
 
 class SelectTopicRequest(TopicResponse):
@@ -131,6 +139,24 @@ def get_database() -> Any:
 
 def normalize_topic(topic: str) -> str:
     return re.sub(r"\W+", "", topic.casefold(), flags=re.UNICODE)
+
+
+def with_topic_difficulty(topic: dict[str, Any]) -> dict[str, Any]:
+    normalized = dict(topic)
+    if normalized.get("difficulty") not in {"Beginner", "Intermediate", "Advanced"}:
+        normalized["difficulty"] = "Intermediate"
+    return normalized
+
+
+def build_learning_analytics(learned_topics: list[dict[str, Any]]) -> dict[str, int]:
+    counts = {"beginner": 0, "intermediate": 0, "advanced": 0}
+    for topic in learned_topics:
+        difficulty = with_topic_difficulty(topic)["difficulty"].lower()
+        counts[difficulty] += 1
+    return {
+        "total_learned": sum(counts.values()),
+        **counts,
+    }
 
 
 def create_access_token(user_id: str) -> str:
@@ -331,13 +357,35 @@ def generate_topic(
             + json.dumps(excluded_names)
         )
 
+    difficulty_guidance = {
+        "Beginner": (
+            "Beginner: choose a foundational concept and explain it using accessible "
+            "language, prerequisites-free framing, and a simple core idea. Avoid "
+            "advanced terminology and implementations."
+        ),
+        "Intermediate": (
+            "Intermediate: choose a practical application or deeper concept that "
+            "builds on fundamentals. Include how it is used, meaningful trade-offs, "
+            "or a hands-on implementation angle."
+        ),
+        "Advanced": (
+            "Advanced: choose a genuinely complex concept involving architecture, "
+            "optimization, difficult trade-offs, or advanced implementation. Assume "
+            "strong fundamentals and explain the sophisticated challenge involved."
+        ),
+    }
     prompt = (
-        "Generate exactly one fresh, specific, interesting learning topic in the "
-        "category below. Choose a focused concept someone can explore in a study "
-        "session, not the broad category itself. Include a clear, concise explanation "
-        "of what the topic is and why it is worth learning. Return only a JSON object "
-        'with exactly two string fields: "topic" and "explanation". '
+        "Generate exactly one fresh, specific, factual learning topic in the category "
+        "below. Choose a well-established, focused concept someone can explore in a "
+        "study session, not a broad category, vague idea, or invented term. Match both "
+        "the topic's actual prerequisite depth and its explanation to the requested "
+        "difficulty; do not merely relabel a topic at another level. Explain clearly "
+        "what it is and why it is worth learning. Return a JSON object with exactly "
+        'three fields: string "topic", string "explanation", and "difficulty" set '
+        "to the requested difficulty only when the topic genuinely matches it. "
         f"\nCategory: {request.category}"
+        f"\nRequested difficulty: {request.difficulty}. "
+        f"{difficulty_guidance[request.difficulty]}"
         f"{excluded}"
     )
 
@@ -346,13 +394,14 @@ def generate_topic(
         http_options=types.HttpOptions(timeout=60_000),
     )
     try:
-        for _ in range(5):
+        for attempt in range(5):
             try:
                 result = client.models.generate_content(
                     model="gemini-3.1-flash-lite",
                     contents=prompt,
                     config=types.GenerateContentConfig(
                         response_mime_type="application/json",
+                        response_schema=GeneratedTopicContent,
                         max_output_tokens=300,
                     ),
                 )
@@ -380,24 +429,48 @@ def generate_topic(
             try:
                 if not result.text:
                     raise ValueError("Gemini returned an empty response.")
-                topic = TopicResponse.model_validate_json(result.text)
+                generated = GeneratedTopicContent.model_validate_json(result.text)
             except (ValidationError, ValueError) as exc:
-                raise HTTPException(
-                    status_code=502,
-                    detail="Gemini returned an invalid topic. Please try again.",
-                ) from exc
+                logger.warning(
+                    "Gemini returned an invalid topic structure (attempt=%s, type=%s)",
+                    attempt + 1,
+                    type(exc).__name__,
+                )
+                if attempt == 4:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="Gemini could not return a valid topic. Please try again.",
+                    ) from exc
+                prompt += (
+                    "\nThe previous response did not match the required JSON schema. "
+                    "Return exactly one valid topic object matching the schema."
+                )
+                continue
 
-            if normalize_topic(topic.topic) not in {
-                normalize_topic(name) for name in learned_names
+            if generated.difficulty != request.difficulty:
+                prompt += (
+                    f"\nThe previous topic did not genuinely match {request.difficulty}. "
+                    "Generate a different topic at the requested level and label it "
+                    "with that exact difficulty."
+                )
+                continue
+
+            if normalize_topic(generated.topic) not in {
+                normalize_topic(name) for name in excluded_names
             }:
-                return topic
+                return TopicResponse(
+                    topic=generated.topic,
+                    explanation=generated.explanation,
+                    difficulty=generated.difficulty,
+                )
             prompt += (
-                f'\nThe topic "{topic.topic}" was already learned. Generate a different topic.'
+                f'\nThe topic "{generated.topic}" was already shown or learned. '
+                "Generate a different topic at the requested difficulty."
             )
 
         raise HTTPException(
             status_code=503,
-            detail="Gemini repeated a learned topic several times. Please try again.",
+            detail="Gemini could not generate a fresh topic at the selected difficulty. Please try again.",
         )
     finally:
         client.close()
@@ -407,14 +480,22 @@ def generate_topic(
 def get_active_topic(user: dict[str, str] = Depends(get_current_user)) -> dict[str, Any]:
     database = get_database()
     state = database.topics.find_one({"_id": user["id"]}) or {}
-    return {"topic": state.get("active_topic")}
+    topic = state.get("active_topic")
+    return {"topic": with_topic_difficulty(topic) if topic else None}
 
 
 @app.get("/api/topics/learned")
 def get_learned_topics(user: dict[str, str] = Depends(get_current_user)) -> dict[str, Any]:
     database = get_database()
     state = database.topics.find_one({"_id": user["id"]}) or {}
-    return {"topics": state.get("learned_topics", [])}
+    return {"topics": [with_topic_difficulty(topic) for topic in state.get("learned_topics", [])]}
+
+
+@app.get("/api/topics/analytics")
+def get_learning_analytics(user: dict[str, str] = Depends(get_current_user)) -> dict[str, int]:
+    database = get_database()
+    state = database.topics.find_one({"_id": user["id"]}) or {}
+    return build_learning_analytics(state.get("learned_topics", []))
 
 
 @app.get("/api/topics/activity")
@@ -460,6 +541,7 @@ def select_topic(
         "id": str(uuid.uuid4()),
         "topic": request.topic.strip(),
         "explanation": request.explanation.strip(),
+        "difficulty": request.difficulty,
         "category": request.category.strip(),
         "selected_at": datetime.now(timezone.utc),
         "normalized_topic": normalized,
@@ -497,7 +579,17 @@ def mark_topic_learned(
                     "learned_topics": {
                         "$concatArrays": [
                             {"$ifNull": ["$learned_topics", []]},
-                            [{"$mergeObjects": ["$active_topic", {"learned_at": learned_at}]}],
+                            [{
+                                "$mergeObjects": [
+                                    "$active_topic",
+                                    {
+                                        "difficulty": {
+                                            "$ifNull": ["$active_topic.difficulty", "Intermediate"]
+                                        },
+                                        "learned_at": learned_at,
+                                    },
+                                ]
+                            }],
                         ]
                     },
                     "active_topic": None,

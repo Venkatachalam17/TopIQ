@@ -10,6 +10,7 @@ const categories = [
   'Personal Finance',
 ]
 
+const difficulties = ['Beginner', 'Intermediate', 'Advanced']
 const TOKEN_KEY = 'topiq-access-token'
 const GUIDE_KEY_PREFIX = 'topiq-guide-v2:'
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
@@ -122,6 +123,175 @@ function PasswordInput({ id, label, value, onChange, autoComplete, minLength }) 
   )
 }
 
+function getDifficulty(value) {
+  return difficulties.includes(value) ? value : 'Intermediate'
+}
+
+function DifficultyBadge({ difficulty }) {
+  const level = getDifficulty(difficulty)
+  return <span className={`difficulty-badge difficulty-${level.toLowerCase()}`}>{level}</span>
+}
+
+function AnalyticsIcon({ name }) {
+  const paths = {
+    beginner: (
+      <>
+        <path d="M12 20v-8" />
+        <path d="M12 15c-4.5 0-7-2.5-7-7 4.5 0 7 2.5 7 7Z" />
+        <path d="M12 12c0-4 2.2-6 6.5-6 0 4-2.2 6-6.5 6Z" />
+      </>
+    ),
+    intermediate: (
+      <>
+        <path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z" />
+        <path d="m3 12 9 4.5 9-4.5" />
+        <path d="m3 16.5 9 4.5 9-4.5" />
+      </>
+    ),
+    advanced: <path d="m12 2.8 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.4l6.3-.9L12 2.8Z" />,
+    total: (
+      <>
+        <path d="M7 4h10v5.5a5 5 0 0 1-10 0V4Z" />
+        <path d="M7 6H4v2a4 4 0 0 0 4 4M17 6h3v2a4 4 0 0 1-4 4" />
+        <path d="M12 14.5V19m-4 2h8m-7-2h6" />
+      </>
+    ),
+    distribution: (
+      <>
+        <path d="M11 3a9 9 0 1 0 9 9h-9V3Z" />
+        <path d="M14 3.5V9h5.5A9 9 0 0 0 14 3.5Z" />
+      </>
+    ),
+  }
+  return (
+    <svg className="analytics-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      {paths[name]}
+    </svg>
+  )
+}
+
+function LearningAnalytics({ analytics, loading, error }) {
+  const [hoveredLevel, setHoveredLevel] = useState('')
+  const levels = [
+    { key: 'beginner', label: 'Beginner', icon: 'beginner' },
+    { key: 'intermediate', label: 'Intermediate', icon: 'intermediate' },
+    { key: 'advanced', label: 'Advanced', icon: 'advanced' },
+  ]
+  const total = analytics?.total_learned || 0
+  const circumference = 2 * Math.PI * 48
+  let offset = 0
+
+  return (
+    <section className="generator profile-panel analytics-panel" aria-label="Learning analytics">
+      <div className="field-label">YOUR LEARNING ANALYTICS</div>
+      {loading ? (
+        <p className="analytics-message" role="status">Loading your learning statistics...</p>
+      ) : error ? (
+        <p className="analytics-message inline-error" role="alert">{error}</p>
+      ) : (
+        <>
+          <div className="analytics-stats">
+            {levels.map((level) => (
+              <div className={`analytics-stat difficulty-${level.key}`} key={level.key}>
+                <span className="analytics-stat-icon"><AnalyticsIcon name={level.icon} /></span>
+                <div className="analytics-stat-copy">
+                  <span>{level.label} Learned</span>
+                  <strong>{analytics?.[level.key] || 0}</strong>
+                </div>
+              </div>
+            ))}
+            <div className="analytics-stat analytics-total">
+              <span className="analytics-stat-icon"><AnalyticsIcon name="total" /></span>
+              <div className="analytics-stat-copy">
+                <span>Total Learned</span>
+                <strong>{total}</strong>
+              </div>
+            </div>
+          </div>
+          <section className="analytics-chart-layout" aria-label="Learning distribution">
+            <div className="analytics-distribution-heading">
+              <span><AnalyticsIcon name="distribution" /></span>
+              <h2>Learning Distribution</h2>
+            </div>
+            {total === 0 ? (
+              <div className="analytics-empty">
+                <p>Your difficulty breakdown will appear here as you learn topics.</p>
+              </div>
+            ) : (
+              <div className="analytics-distribution-content">
+                <div className="analytics-chart-wrap">
+                  <svg className="analytics-chart" viewBox="0 0 120 120" role="group" aria-label="Learned topics by difficulty">
+                    <circle className="analytics-chart-track" cx="60" cy="60" r="48" />
+                    {levels.map((level) => {
+                      const count = analytics?.[level.key] || 0
+                      if (!count) return null
+                      const length = (count / total) * circumference
+                      const currentOffset = offset
+                      offset += length
+                      const percentage = Math.round((count / total) * 100)
+                      return (
+                        <circle
+                          key={level.key}
+                          className={`analytics-chart-segment difficulty-${level.key}`}
+                          cx="60"
+                          cy="60"
+                          r="48"
+                          strokeDasharray={`${length} ${circumference - length}`}
+                          strokeDashoffset={-currentOffset}
+                          tabIndex="0"
+                          role="img"
+                          aria-label={`${level.label}: ${count} topics, ${percentage}%`}
+                          onMouseEnter={() => setHoveredLevel(level.key)}
+                          onMouseLeave={() => setHoveredLevel('')}
+                          onFocus={() => setHoveredLevel(level.key)}
+                          onBlur={() => setHoveredLevel('')}
+                        >
+                          <title>{`${level.label}: ${count} topics (${percentage}%)`}</title>
+                        </circle>
+                      )
+                    })}
+                  </svg>
+                  <div className="analytics-chart-center" aria-live="polite">
+                    {hoveredLevel ? (() => {
+                      const level = levels.find((item) => item.key === hoveredLevel)
+                      const count = analytics?.[hoveredLevel] || 0
+                      return (
+                        <>
+                          <strong>{Math.round((count / total) * 100)}%</strong>
+                          <span>{level.label} - {count} {count === 1 ? 'topic' : 'topics'}</span>
+                        </>
+                      )
+                    })() : (
+                      <>
+                        <strong>{total}</strong>
+                        <span>Topics learned</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div className="analytics-legend" aria-label="Difficulty breakdown">
+                  {levels.map((level) => {
+                    const count = analytics?.[level.key] || 0
+                    const percentage = Math.round((count / total) * 100)
+                    return (
+                      <div className="analytics-legend-item" key={level.key}>
+                        <span className={`analytics-legend-dot difficulty-${level.key}`} />
+                        <span className="analytics-legend-name">{level.label}</span>
+                        <span className="analytics-legend-count">{count} {count === 1 ? 'topic' : 'topics'}</span>
+                        <span className={`analytics-percentage-badge difficulty-${level.key}`}>{percentage}%</span>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+    </section>
+  )
+}
+
 function App() {
   const [theme, setTheme] = useState(() => {
     try {
@@ -155,6 +325,7 @@ function App() {
   const [page, setPage] = useState('generate')
   const [category, setCategory] = useState(categories[0])
   const [customCategory, setCustomCategory] = useState('')
+  const [difficulty, setDifficulty] = useState('Intermediate')
   const [topic, setTopic] = useState(null)
   const [recentTopics, setRecentTopics] = useState([])
   const [loading, setLoading] = useState(false)
@@ -164,6 +335,9 @@ function App() {
   const [activeTopic, setActiveTopic] = useState(null)
   const [learnedTopics, setLearnedTopics] = useState([])
   const [activityCounts, setActivityCounts] = useState({})
+  const [profileAnalytics, setProfileAnalytics] = useState(null)
+  const [analyticsLoading, setAnalyticsLoading] = useState(false)
+  const [analyticsError, setAnalyticsError] = useState('')
   const [walkthroughStep, setWalkthroughStep] = useState(null)
   const [walkthroughTopicId, setWalkthroughTopicId] = useState('')
   const [walkthroughRect, setWalkthroughRect] = useState(null)
@@ -323,6 +497,27 @@ function App() {
     }
   }, [token, page])
 
+  useEffect(() => {
+    if (!token || page !== 'profile') return
+    let cancelled = false
+    setProfileAnalytics(null)
+    setAnalyticsLoading(true)
+    setAnalyticsError('')
+    apiRequest('/api/topics/analytics', { token })
+      .then((data) => {
+        if (!cancelled) setProfileAnalytics(data)
+      })
+      .catch((requestError) => {
+        if (!cancelled) setAnalyticsError(requestError.message)
+      })
+      .finally(() => {
+        if (!cancelled) setAnalyticsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [token, page])
+
   const selectedCategory = customCategory.trim() || category
 
   async function submitAuth(event) {
@@ -381,6 +576,7 @@ function App() {
           method: 'POST',
           body: JSON.stringify({
             category: selectedCategory,
+            difficulty,
             exclude_topics: recentTopics.slice(-10),
           }),
         }),
@@ -406,7 +602,7 @@ function App() {
       const data = await apiRequest('/api/topics/select', {
         token,
         method: 'POST',
-        body: JSON.stringify({ ...topic, category: selectedCategory }),
+        body: JSON.stringify({ ...topic, difficulty: getDifficulty(topic.difficulty), category: selectedCategory }),
       })
       setActiveTopic(data.topic)
       setActionMessage('Added to your Active Topics.')
@@ -430,6 +626,12 @@ function App() {
         method: 'POST',
         body: JSON.stringify({ topic_id: activeTopic.id }),
       })
+      const learnedDifficulty = getDifficulty(data.topic.difficulty).toLowerCase()
+      setProfileAnalytics((previous) => previous ? {
+        ...previous,
+        [learnedDifficulty]: previous[learnedDifficulty] + 1,
+        total_learned: previous.total_learned + 1,
+      } : previous)
       const learnedDate = new Date(data.topic.learned_at).toISOString().slice(0, 10)
       setActivityCounts((counts) => ({
         ...counts,
@@ -684,6 +886,11 @@ function App() {
             <div className="eyebrow"><span /> YOUR TOPIQ ACCOUNT</div>
             <h1>Your <span>Profile</span></h1>
             <p className="intro">Manage your account details and password.</p>
+            <LearningAnalytics
+              analytics={profileAnalytics}
+              loading={analyticsLoading}
+              error={analyticsError}
+            />
             <section className="generator profile-panel" aria-label="Profile details">
               <div className="field-label">ACCOUNT DETAILS</div>
               <div className="profile-details">
@@ -742,6 +949,17 @@ function App() {
                 {categories.map((option) => <option key={option} value={option}>{option}</option>)}
               </select>
 
+              <label className="field-label difficulty-label" htmlFor="difficulty">CHOOSE DIFFICULTY</label>
+              <select
+                id="difficulty"
+                className="category-select difficulty-select"
+                value={difficulty}
+                onChange={(event) => setDifficulty(event.target.value)}
+                disabled={loading}
+              >
+                {difficulties.map((level) => <option key={level} value={level}>{level}</option>)}
+              </select>
+
               <div className="or-divider"><span /> OR MAKE IT YOURS <span /></div>
 
               <label className="sr-only" htmlFor="custom-category">Enter your own learning category</label>
@@ -785,7 +1003,10 @@ function App() {
                   <article className="topic-result">
                     <div className="result-topline">
                       <span className="result-badge"><SparkleMark /> YOUR NEXT TOPIC</span>
-                      <span className="topic-category">{selectedCategory}</span>
+                      <div className="topic-tags">
+                        <DifficultyBadge difficulty={topic.difficulty} />
+                        <span className="topic-category">{selectedCategory}</span>
+                      </div>
                     </div>
                     <h2>{topic.topic}</h2>
                     <p>{topic.explanation}</p>
@@ -838,7 +1059,10 @@ function App() {
                   <article className="topic-result saved-topic">
                     <div className="result-topline">
                       <span className="result-badge"><SparkleMark /> CURRENTLY LEARNING</span>
-                      <span className="topic-category">{activeTopic.category}</span>
+                      <div className="topic-tags">
+                        <DifficultyBadge difficulty={activeTopic.difficulty} />
+                        <span className="topic-category">{activeTopic.category}</span>
+                      </div>
                     </div>
                     <h2>{activeTopic.topic}</h2>
                     <p>{activeTopic.explanation}</p>
@@ -865,7 +1089,10 @@ function App() {
                     <article className="topic-result saved-topic learned-topic" key={learned.id}>
                       <div className="result-topline">
                         <span className="result-badge"><SparkleMark /> LEARNED</span>
-                        <span className="topic-category">{learned.category}</span>
+                        <div className="topic-tags">
+                          <DifficultyBadge difficulty={learned.difficulty} />
+                          <span className="topic-category">{learned.category}</span>
+                        </div>
                       </div>
                       <h2>{learned.topic}</h2>
                       <p>{learned.explanation}</p>
