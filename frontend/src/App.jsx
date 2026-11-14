@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import packageInfo from '../package.json'
 
 const categories = [
   'Artificial Intelligence',
@@ -125,6 +126,13 @@ function PasswordInput({ id, label, value, onChange, autoComplete, minLength }) 
 
 function getDifficulty(value) {
   return difficulties.includes(value) ? value : 'Intermediate'
+}
+
+function formatLearnedDate(value) {
+  const date = value ? new Date(value) : null
+  return date && !Number.isNaN(date.getTime())
+    ? `Learned on ${date.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}`
+    : 'Learned date unavailable'
 }
 
 function DifficultyBadge({ difficulty }) {
@@ -292,6 +300,39 @@ function LearningAnalytics({ analytics, loading, error }) {
   )
 }
 
+function LearningActivity({ activityWeeks, activityTotal }) {
+  return (
+    <section className="generator activity-panel" aria-label="Learning activity">
+      <div className="activity-heading">
+        <div><p className="field-label">YOUR CONSISTENCY</p><h2>Learning activity</h2></div>
+        <span>{activityTotal} topics learned in the past year</span>
+      </div>
+      <div className="activity-scroll">
+        <div className="activity-months" aria-hidden="true">
+          {activityWeeks.map((week, index) => (
+            <span key={index}>{week.month}</span>
+          ))}
+        </div>
+        <div className="activity-grid" role="group" aria-label="Daily learned topics over the last year">
+          {activityWeeks.map((week, weekIndex) => (
+            <div className="activity-week" key={weekIndex}>
+              {week.days.map((day) => (
+                <span
+                  key={day.dateKey}
+                  className={`activity-day ${day.count === null ? 'activity-future' : `activity-level-${Math.min(day.count, 4)}`}`}
+                  title={day.count === null ? '' : `${day.count} ${day.count === 1 ? 'topic' : 'topics'} learned on ${day.date.toLocaleDateString('en', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}`}
+                  aria-label={day.count === null ? undefined : `${day.count} ${day.count === 1 ? 'topic' : 'topics'} learned on ${day.dateKey}`}
+                />
+              ))}
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="activity-legend"><span>Less</span>{[0, 1, 2, 3, 4].map((level) => <i className={`activity-day activity-level-${level}`} key={level} />)}<span>More</span></div>
+    </section>
+  )
+}
+
 function App() {
   const [theme, setTheme] = useState(() => {
     try {
@@ -323,6 +364,10 @@ function App() {
   const [authError, setAuthError] = useState('')
   const [authLoading, setAuthLoading] = useState(false)
   const [page, setPage] = useState('generate')
+  const [profileSection, setProfileSection] = useState('profile')
+  const [avatarLoading, setAvatarLoading] = useState(false)
+  const [avatarError, setAvatarError] = useState('')
+  const avatarInputRef = useRef(null)
   const [category, setCategory] = useState(categories[0])
   const [customCategory, setCustomCategory] = useState('')
   const [difficulty, setDifficulty] = useState('Intermediate')
@@ -473,18 +518,14 @@ function App() {
     let cancelled = false
     setListLoading(true)
     setActionError('')
-    const requests = page === 'active'
-      ? Promise.all([
-        apiRequest('/api/topics/active', { token }),
-        apiRequest('/api/topics/activity', { token }),
-      ])
-      : Promise.all([apiRequest('/api/topics/learned', { token })])
-    requests
-      .then(([data, activity]) => {
+    const request = page === 'active'
+      ? apiRequest('/api/topics/active', { token })
+      : apiRequest('/api/topics/learned', { token })
+    request
+      .then((data) => {
         if (cancelled) return
         if (page === 'active') setActiveTopic(data.topic)
         else setLearnedTopics(data.topics)
-        if (activity) setActivityCounts(activity.daily_counts)
       })
       .catch((requestError) => {
         if (!cancelled) setActionError(requestError.message)
@@ -498,14 +539,19 @@ function App() {
   }, [token, page])
 
   useEffect(() => {
-    if (!token || page !== 'profile') return
+    if (!token || page !== 'profile' || profileSection !== 'dashboard') return
     let cancelled = false
     setProfileAnalytics(null)
     setAnalyticsLoading(true)
     setAnalyticsError('')
-    apiRequest('/api/topics/analytics', { token })
-      .then((data) => {
-        if (!cancelled) setProfileAnalytics(data)
+    Promise.all([
+      apiRequest('/api/topics/analytics', { token }),
+      apiRequest('/api/topics/activity', { token }),
+    ])
+      .then(([analytics, activity]) => {
+        if (cancelled) return
+        setProfileAnalytics(analytics)
+        setActivityCounts(activity.daily_counts)
       })
       .catch((requestError) => {
         if (!cancelled) setAnalyticsError(requestError.message)
@@ -516,7 +562,7 @@ function App() {
     return () => {
       cancelled = true
     }
-  }, [token, page])
+  }, [token, page, profileSection])
 
   const selectedCategory = customCategory.trim() || category
 
@@ -656,7 +702,51 @@ function App() {
     setWalkthroughTopicId('')
   }
 
+  async function saveProfilePicture(imageData) {
+    setAvatarLoading(true)
+    setAvatarError('')
+    try {
+      const data = await apiRequest('/api/auth/profile-picture', {
+        token,
+        method: 'PUT',
+        body: JSON.stringify({ image_data: imageData }),
+      })
+      setUser((currentUser) => ({ ...currentUser, ...data }))
+    } catch (requestError) {
+      setAvatarError(requestError.message)
+    } finally {
+      setAvatarLoading(false)
+    }
+  }
+
+  async function handleProfilePictureChange(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(file.type) || file.size > 2 * 1024 * 1024) {
+      setAvatarError('Choose a PNG, JPEG, GIF, or WebP image smaller than 2 MB.')
+      return
+    }
+
+    setAvatarError('')
+    try {
+      const imageData = await new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => {
+          if (typeof reader.result === 'string') resolve(reader.result)
+          else reject(new Error('Could not read the selected image.'))
+        }
+        reader.onerror = () => reject(reader.error || new Error('Could not read the selected image.'))
+        reader.readAsDataURL(file)
+      })
+      await saveProfilePicture(imageData)
+    } catch (readError) {
+      setAvatarError(readError.message)
+    }
+  }
+
   function navigateTo(pageName) {
+    if (pageName === 'profile') setProfileSection('profile')
     setPage(pageName)
     if (walkthroughStep === 'learned-nav' && pageName === 'learned') {
       setWalkthroughStep('delete')
@@ -774,7 +864,6 @@ function App() {
                   <path d="M5.2 20c.5-3.3 3.2-5.3 6.8-5.3s6.3 2 6.8 5.3" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
                 </svg>
               </button>
-              <button className="logout-button" onClick={logOut}>Log out</button>
             </nav>
           )}
           <span className="header-note"><span className="status-dot" /> A little curiosity, every day</span>
@@ -882,51 +971,130 @@ function App() {
             </form>
           </>
         ) : page === 'profile' ? (
-          <>
-            <div className="eyebrow"><span /> YOUR TOPIQ ACCOUNT</div>
-            <h1>Your <span>Profile</span></h1>
-            <p className="intro">Manage your account details and password.</p>
-            <LearningAnalytics
-              analytics={profileAnalytics}
-              loading={analyticsLoading}
-              error={analyticsError}
-            />
-            <section className="generator profile-panel" aria-label="Profile details">
-              <div className="field-label">ACCOUNT DETAILS</div>
-              <div className="profile-details">
-                <div>
-                  <span>Username</span>
-                  <strong>{user.username || user.email.split('@')[0]}</strong>
-                </div>
-                <div>
-                  <span>Email address</span>
-                  <strong>{user.email}</strong>
-                </div>
+          <div className="account-workspace">
+            <aside className="account-sidebar" aria-label="Account navigation">
+              <div className="account-identity">
+                <button
+                  className="account-avatar"
+                  type="button"
+                  onClick={() => avatarInputRef.current?.click()}
+                  disabled={avatarLoading}
+                  aria-label={avatarLoading ? 'Saving profile picture' : 'Choose profile picture'}
+                >
+                  {user.profile_picture_data ? (
+                    <img src={user.profile_picture_data} alt="" />
+                  ) : (
+                    <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                      <circle cx="24" cy="24" r="21.5" />
+                      <circle cx="24" cy="18" r="7" />
+                      <path d="M10 40c1.6-7.3 6.7-11 14-11s12.4 3.7 14 11" />
+                    </svg>
+                  )}
+                </button>
+                <input
+                  ref={avatarInputRef}
+                  className="sr-only"
+                  type="file"
+                  accept="image/png,image/jpeg,image/gif,image/webp"
+                  onChange={handleProfilePictureChange}
+                  aria-label="Upload a profile picture"
+                />
+                <button
+                  className="avatar-edit-button"
+                  type="button"
+                  onClick={() => avatarInputRef.current?.click()}
+                  disabled={avatarLoading}
+                >
+                  {avatarLoading ? 'Saving photo...' : user.profile_picture_data ? 'Change photo' : 'Add photo'}
+                </button>
+                {user.profile_picture_data && (
+                  <button
+                    className="avatar-remove-button"
+                    type="button"
+                    onClick={() => saveProfilePicture(null)}
+                    disabled={avatarLoading}
+                  >
+                    Remove photo
+                  </button>
+                )}
+                <strong className="account-username">{user.username || user.email.split('@')[0]}</strong>
+                {avatarError && <p className="inline-error avatar-error" role="alert">{avatarError}</p>}
               </div>
+              <nav className="account-nav" aria-label="Profile sections">
+                {[
+                  ['profile', 'Profile'],
+                  ['dashboard', 'Dashboard'],
+                  ['privacy', 'Privacy / security'],
+                ].map(([section, label]) => (
+                  <button className={profileSection === section ? 'active' : ''} type="button" key={section} onClick={() => setProfileSection(section)}>{label}</button>
+                ))}
+              </nav>
+              <button className="account-logout" type="button" onClick={logOut}>Log out</button>
+              <span className="account-version">V {packageInfo.version}</span>
+            </aside>
+            <section className="account-content">
+              {profileSection === 'profile' ? (
+                <>
+                  <div className="eyebrow"><span /> YOUR TOPIQ ACCOUNT</div>
+                  <h1>Your <span>Profile</span></h1>
+                  <p className="intro">Manage your account details.</p>
+                  <section className="generator profile-panel" aria-label="Profile details">
+                    <div className="field-label">ACCOUNT DETAILS</div>
+                    <div className="profile-details">
+                      <div>
+                        <span>Username</span>
+                        <strong>{user.username || user.email.split('@')[0]}</strong>
+                      </div>
+                      <div>
+                        <span>Email address</span>
+                        <strong>{user.email}</strong>
+                      </div>
+                    </div>
+                  </section>
+                </>
+              ) : profileSection === 'dashboard' ? (
+                <>
+                  <div className="eyebrow"><span /> YOUR LEARNING JOURNEY</div>
+                  <h1>Your <span>Dashboard</span></h1>
+                  <p className="intro">A snapshot of your learning progress and consistency.</p>
+                  <LearningAnalytics
+                    analytics={profileAnalytics}
+                    loading={analyticsLoading}
+                    error={analyticsError}
+                  />
+                  <LearningActivity activityWeeks={activityWeeks} activityTotal={activityTotal} />
+                </>
+              ) : (
+                <>
+                  <div className="eyebrow"><span /> KEEP YOUR ACCOUNT SAFE</div>
+                  <h1>Privacy <span>&amp; security</span></h1>
+                  <p className="intro">Update your password or manage your account.</p>
+                  <form className="generator profile-panel password-change-form" onSubmit={changePassword}>
+                    <div className="field-label">CHANGE PASSWORD</div>
+                    {[
+                      ['current-password', 'Current password', currentPassword, setCurrentPassword, 'current-password'],
+                      ['new-password', 'New password', newPassword, setNewPassword, 'new-password', 8],
+                      ['confirm-new-password', 'Confirm new password', confirmNewPassword, setConfirmNewPassword, 'new-password', 8],
+                    ].map(([id, label, value, onChange, autoComplete, minLength]) => (
+                      <PasswordInput key={id} {...{ id, label, value, onChange, autoComplete, minLength }} />
+                    ))}
+                    {passwordError && <p className="inline-error" role="alert">{passwordError}</p>}
+                    {passwordMessage && <p className="inline-success" role="status">{passwordMessage}</p>}
+                    <button className="generate-button auth-submit" type="submit" disabled={passwordLoading}>
+                      {passwordLoading ? 'Updating password...' : 'Update password'}
+                    </button>
+                  </form>
+                  <section className="generator profile-panel danger-zone" aria-label="Delete account">
+                    <div className="field-label">DANGER ZONE</div>
+                    <p>Deleting your account permanently removes your profile and all active and learned topics.</p>
+                    <button className="account-delete-button" type="button" onClick={() => requestConfirmation({ kind: 'account' })}>
+                      Delete account
+                    </button>
+                  </section>
+                </>
+              )}
             </section>
-            <form className="generator profile-panel password-change-form" onSubmit={changePassword}>
-              <div className="field-label">CHANGE PASSWORD</div>
-              {[
-                ['current-password', 'Current password', currentPassword, setCurrentPassword, 'current-password'],
-                ['new-password', 'New password', newPassword, setNewPassword, 'new-password', 8],
-                ['confirm-new-password', 'Confirm new password', confirmNewPassword, setConfirmNewPassword, 'new-password', 8],
-              ].map(([id, label, value, onChange, autoComplete, minLength]) => (
-                <PasswordInput key={id} {...{ id, label, value, onChange, autoComplete, minLength }} />
-              ))}
-              {passwordError && <p className="inline-error" role="alert">{passwordError}</p>}
-              {passwordMessage && <p className="inline-success" role="status">{passwordMessage}</p>}
-              <button className="generate-button auth-submit" type="submit" disabled={passwordLoading}>
-                {passwordLoading ? 'Updating password...' : 'Update password'}
-              </button>
-            </form>
-            <section className="generator profile-panel danger-zone" aria-label="Delete account">
-              <div className="field-label">DANGER ZONE</div>
-              <p>Deleting your account permanently removes your profile and all active and learned topics.</p>
-              <button className="account-delete-button" type="button" onClick={() => requestConfirmation({ kind: 'account' })}>
-                Delete account
-              </button>
-            </section>
-          </>
+          </div>
         ) : page === 'generate' ? (
           <>
             <div className="eyebrow"><span /> YOUR NEXT RABBIT HOLE AWAITS</div>
@@ -1106,6 +1274,7 @@ function App() {
                       >
                         {deletingTopicId === learned.id ? 'Deleting...' : 'Delete topic'}
                       </button>
+                      <div className="learned-date">{formatLearnedDate(learned.learned_at)}</div>
                     </article>
                   ))}
                 </div>
@@ -1117,36 +1286,6 @@ function App() {
               )}
               {actionMessage && <p className="inline-success" role="status">{actionMessage}</p>}
             </section>
-            {page === 'active' && (
-              <section className="generator activity-panel" aria-label="Learning activity">
-                <div className="activity-heading">
-                  <div><p className="field-label">YOUR CONSISTENCY</p><h2>Learning activity</h2></div>
-                  <span>{activityTotal} topics learned in the past year</span>
-                </div>
-                <div className="activity-scroll">
-                  <div className="activity-months" aria-hidden="true">
-                    {activityWeeks.map((week, index) => (
-                      <span key={index}>{week.month}</span>
-                    ))}
-                  </div>
-                  <div className="activity-grid" role="group" aria-label="Daily learned topics over the last year">
-                    {activityWeeks.map((week, weekIndex) => (
-                      <div className="activity-week" key={weekIndex}>
-                        {week.days.map((day) => (
-                          <span
-                            key={day.dateKey}
-                            className={`activity-day ${day.count === null ? 'activity-future' : `activity-level-${Math.min(day.count, 4)}`}`}
-                            title={day.count === null ? '' : `${day.count} ${day.count === 1 ? 'topic' : 'topics'} learned on ${day.date.toLocaleDateString('en', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}`}
-                            aria-label={day.count === null ? undefined : `${day.count} ${day.count === 1 ? 'topic' : 'topics'} learned on ${day.dateKey}`}
-                          />
-                        ))}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-                <div className="activity-legend"><span>Less</span>{[0, 1, 2, 3, 4].map((level) => <i className={`activity-day activity-level-${level}`} key={level} />)}<span>More</span></div>
-              </section>
-            )}
           </>
         )}
       </main>

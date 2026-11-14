@@ -1,4 +1,6 @@
+import base64
 from copy import deepcopy
+import hashlib
 import json
 import unittest
 from datetime import datetime, timezone
@@ -32,6 +34,26 @@ class FakeTopics:
 class FakeDatabase:
     def __init__(self, state):
         self.topics = FakeTopics(state)
+
+
+class ProfileUsers:
+    def __init__(self):
+        self.document = {"_id": "account-123"}
+        self.update = None
+
+    def update_one(self, query, update):
+        self.update = deepcopy(update)
+        if "$set" in update:
+            self.document.update(update["$set"])
+        if "$unset" in update:
+            for key in update["$unset"]:
+                self.document.pop(key, None)
+        return SimpleNamespace(matched_count=1)
+
+
+class ProfileDatabase:
+    def __init__(self):
+        self.users = ProfileUsers()
 
 
 class FakeModels:
@@ -241,6 +263,52 @@ class TopicDifficultyTests(unittest.TestCase):
 
         self.assertTrue(client.closed)
         self.assertTrue(all(query["_id"] in {"user-a", "user-b"} for query in database.topics.queries))
+
+
+class ProfilePictureTests(unittest.TestCase):
+    def test_picture_is_stored_with_sha256_digest(self) -> None:
+        image_bytes = b"\x89PNG\r\n\x1a\nprofile"
+        image_data = f"data:image/png;base64,{base64.b64encode(image_bytes).decode()}"
+        database = ProfileDatabase()
+
+        with patch("main.get_database", return_value=database):
+            result = main.update_profile_picture(
+                main.ProfilePictureRequest(image_data=image_data),
+                {"id": "account-123"},
+            )
+
+        self.assertEqual(result["profile_picture_data"], image_data)
+        self.assertEqual(result["profile_picture_hash"], hashlib.sha256(image_bytes).hexdigest())
+        self.assertEqual(database.users.document["profile_picture_data"], image_data)
+        self.assertEqual(database.users.document["profile_picture_hash"], result["profile_picture_hash"])
+
+    def test_picture_rejects_mime_type_that_does_not_match_image_bytes(self) -> None:
+        image_data = f"data:image/png;base64,{base64.b64encode(b'not a png').decode()}"
+        with patch("main.get_database", return_value=ProfileDatabase()):
+            with self.assertRaises(main.HTTPException) as error:
+                main.update_profile_picture(
+                    main.ProfilePictureRequest(image_data=image_data),
+                    {"id": "account-123"},
+                )
+
+        self.assertEqual(error.exception.status_code, 400)
+
+    def test_clearing_picture_removes_image_and_digest(self) -> None:
+        database = ProfileDatabase()
+        database.users.document.update({
+            "profile_picture_data": "data:image/png;base64,",
+            "profile_picture_hash": "digest",
+        })
+
+        with patch("main.get_database", return_value=database):
+            result = main.update_profile_picture(
+                main.ProfilePictureRequest(image_data=None),
+                {"id": "account-123"},
+            )
+
+        self.assertEqual(result, {"profile_picture_data": None, "profile_picture_hash": None})
+        self.assertNotIn("profile_picture_data", database.users.document)
+        self.assertNotIn("profile_picture_hash", database.users.document)
 
 
 if __name__ == "__main__":

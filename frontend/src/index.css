@@ -198,6 +198,31 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .auth-panel #account-username,
 .auth-panel > .auth-input + .auth-input { margin-top: 12px; }
 .profile-panel { width: min(100%, 570px); margin-top: 16px; }
+.account-workspace { display: grid; width: min(100%, 1120px); min-height: min(680px, 76vh); grid-template-columns: 220px minmax(0, 1fr); align-self: center; overflow: hidden; border: 1px solid #30342b; border-radius: 15px; background: rgba(18, 21, 17, .72); }
+.account-sidebar { display: flex; min-width: 0; flex-direction: column; padding: 27px 17px 19px; border-right: 1px solid #30342b; background: rgba(25, 28, 23, .72); }
+.account-identity { display: flex; flex-direction: column; align-items: center; }
+.account-avatar { display: grid; width: 92px; height: 92px; place-items: center; overflow: hidden; padding: 0; border: 2px solid #71824f; border-radius: 50%; color: #a4be7c; background: #20241b; cursor: pointer; }
+.account-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.account-avatar svg { width: 100%; height: 100%; padding: 5px; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.avatar-edit-button, .avatar-remove-button { margin-top: 8px; padding: 0; border: 0; color: #b6ca8d; background: transparent; cursor: pointer; font-size: 10px; font-weight: 700; }
+.avatar-remove-button { margin-top: 5px; color: #c3a9a2; }
+.avatar-edit-button:hover, .avatar-remove-button:hover { text-decoration: underline; }
+.avatar-edit-button:disabled, .avatar-remove-button:disabled { cursor: wait; opacity: .65; }
+.account-username { max-width: 100%; margin-top: 10px; overflow-wrap: anywhere; color: #e6e8df; font-size: 13px; font-weight: 700; text-align: center; }
+.avatar-error { font-size: 10px; }
+.account-nav { display: grid; gap: 5px; margin-top: 20px; }
+.account-nav button { min-height: 36px; padding: 0 10px; border: 0; border-radius: 7px; color: #a7aa9e; background: transparent; cursor: pointer; font-size: 11px; font-weight: 600; text-align: left; }
+.account-nav button:hover, .account-nav button.active { color: #dce1ce; background: #24291e; }
+.account-logout { width: 100%; min-height: 36px; margin-top: 9px; padding: 0 10px; border: 1px solid #8e4842; border-radius: 7px; color: #fff0ef; background: #7b302a; cursor: pointer; font-size: 11px; font-weight: 700; text-align: center; }
+.account-logout:hover { border-color: #d36c62; background: #963b34; }
+.account-version { margin-top: 7px; color: #929889; font-size: 13px; font-weight: 600; text-align: center; }
+.account-content { min-width: 0; padding: clamp(24px, 4vw, 48px); }
+.account-content > .eyebrow { margin-top: 2px; }
+.account-content h1 { margin-top: 14px; font-size: clamp(34px, 4vw, 48px); letter-spacing: -2.6px; text-align: left; }
+.account-content .intro { text-align: left; }
+.account-content .profile-panel { width: min(100%, 760px); }
+.account-content .analytics-panel { width: 100%; }
+.account-content .activity-panel { width: 100%; }
 .profile-details { display: grid; gap: 14px; margin-top: 15px; }
 .profile-details > div { display: grid; gap: 5px; }
 .analytics-panel { width: min(100%, 850px); }
@@ -299,6 +324,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .learned-list { display: grid; gap: 12px; }
 .learned-list .topic-result { border: 1px solid #373c30; border-radius: 10px; background: #151812; }
 .learned-topic { position: relative; }
+.learned-date { margin-top: 10px; color: #929889; font-size: 10px; text-align: right; }
 .topic-delete-button { min-height: 36px; margin-top: 14px; padding: 0 13px; border: 1px solid #8e4842; border-radius: 7px; color: #ffaaa3; background: #351e1c; cursor: pointer; font-size: 11px; font-weight: 700; }
 .topic-delete-button:hover:not(:disabled) { border-color: #d36c62; color: #fff0ef; background: #632c28; }
 .topic-delete-button:disabled { cursor: wait; opacity: .7; }
@@ -360,6 +386,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   .app-nav .profile-nav-button { width: 32px; padding: 5px; }
   .app-main { padding-block: 14px; }
   .app-main h1 { font-size: clamp(40px, 11vw, 52px); letter-spacing: -2.8px; }
+  .account-workspace { min-height: 0; grid-template-columns: minmax(0, 1fr); }
+  .account-sidebar { padding: 16px; border-right: 0; border-bottom: 1px solid #30342b; }
+  .account-avatar { width: 72px; height: 72px; }
+  .account-nav { display: flex; width: 100%; overflow-x: auto; margin-top: 14px; }
+  .account-nav button { flex: 0 0 auto; text-align: center; }
+  .account-logout { align-self: stretch; margin-top: 8px; }
+  .account-content { padding: 21px 16px; }
+  .account-content h1 { font-size: clamp(32px, 9vw, 42px); }
   .generator { margin-top: 17px; padding: 16px; }
   .result-card { min-height: 160px; }
   .topic-result { padding: 20px 17px 17px; }
@@ -442,6 +476,18 @@ html[data-theme='light'] .app-nav button.active,
 html[data-theme='light'] .text-action:hover { color: #39432d; background: #e9eee1; }
 html[data-theme='light'] .app-nav .logout-button { color: #96594f; }
 html[data-theme='light'] .profile-nav-button { color: #69705f; }
+html[data-theme='light'] .account-workspace { border-color: #e1e5da; background: rgba(255,255,255,.72); }
+html[data-theme='light'] .account-sidebar { border-right-color: #e1e5da; border-bottom-color: #e1e5da; background: rgba(248,249,245,.8); }
+html[data-theme='light'] .account-avatar { border-color: #aab991; color: #536a38; background: #eef2e7; }
+html[data-theme='light'] .account-username { color: #33382c; }
+html[data-theme='light'] .avatar-edit-button { color: #536a38; }
+html[data-theme='light'] .avatar-remove-button { color: #96594f; }
+html[data-theme='light'] .account-nav button { color: #69705f; }
+html[data-theme='light'] .account-nav button:hover,
+html[data-theme='light'] .account-nav button.active { color: #39432d; background: #e9eee1; }
+html[data-theme='light'] .account-logout { border-color: #d1847c; color: #fff; background: #a52f28; }
+html[data-theme='light'] .account-logout:hover { border-color: #b94b42; background: #8f2822; }
+html[data-theme='light'] .account-version { color: #777e6c; }
 html[data-theme='light'] .auth-switch { color: #777c70; }
 html[data-theme='light'] .auth-switch button { color: #536a38; }
 html[data-theme='light'] .auth-switch button:hover { color: #3e5129; }
@@ -453,6 +499,7 @@ html[data-theme='light'] .saved-topic .topic-action-button:hover { background: #
 html[data-theme='light'] .learned-list .topic-result { border-color: #e1e5d9; background: #f8f9f5; }
 html[data-theme='light'] .topic-delete-button { border-color: #e5b3ad; color: #a52f28; background: #fff2f0; }
 html[data-theme='light'] .topic-delete-button:hover:not(:disabled) { border-color: #d1847c; color: #7d1d18; background: #ffe4e0; }
+html[data-theme='light'] .learned-date { color: #777e6c; }
 html[data-theme='light'] .profile-details span,
 html[data-theme='light'] .password-change-form > label { color: #777c70; }
 html[data-theme='light'] .profile-details strong { color: #33382c; }
@@ -486,6 +533,10 @@ html[data-theme='light'] .activity-level-1 { background: #c8d8ae; }
 html[data-theme='light'] .activity-level-2 { background: #a9c487; }
 html[data-theme='light'] .activity-level-3 { background: #85a95d; }
 html[data-theme='light'] .activity-level-4 { background: #5d7d3b; }
+
+@media (max-width: 520px) {
+  html[data-theme='light'] .account-sidebar { border-right-color: #e1e5da; }
+}
 
 @keyframes walkthrough-enter { from { opacity: 0; margin-top: 8px; } to { opacity: 1; margin-top: 0; } }
 @keyframes spotlight-pulse { 50% { box-shadow: 0 0 0 8px rgba(182, 214, 129, .1), 0 0 36px rgba(182, 214, 129, .55); } }

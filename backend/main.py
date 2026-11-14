@@ -1,3 +1,6 @@
+import base64
+import binascii
+import hashlib
 import json
 import logging
 import os
@@ -66,6 +69,10 @@ class RegistrationCredentials(Credentials):
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(min_length=1, max_length=128)
     new_password: str = Field(min_length=8, max_length=128)
+
+
+class ProfilePictureRequest(BaseModel):
+    image_data: str | None = Field(default=None, max_length=2_800_000)
 
 
 class GenerateRequest(BaseModel):
@@ -185,7 +192,7 @@ def build_auth_response(user_id: str, email: str, username: str) -> dict[str, st
 
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-) -> dict[str, str]:
+) -> dict[str, Any]:
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(status_code=401, detail="Please log in to continue.")
 
@@ -203,7 +210,10 @@ def get_current_user(
         raise HTTPException(status_code=401, detail="Invalid login session.")
 
     database = get_database()
-    user = database.users.find_one({"_id": user_id}, {"email": 1, "username": 1})
+    user = database.users.find_one(
+        {"_id": user_id},
+        {"email": 1, "username": 1, "profile_picture_data": 1, "profile_picture_hash": 1},
+    )
     if user is None:
         raise HTTPException(status_code=401, detail="This account no longer exists.")
     database.topics.update_one(
@@ -212,7 +222,13 @@ def get_current_user(
         upsert=True,
     )
     username = user.get("username") or user["email"].split("@", 1)[0]
-    return {"id": user_id, "email": user["email"], "username": username}
+    return {
+        "id": user_id,
+        "email": user["email"],
+        "username": username,
+        "profile_picture_data": user.get("profile_picture_data"),
+        "profile_picture_hash": user.get("profile_picture_hash"),
+    }
 
 
 @app.get("/health")
@@ -273,8 +289,80 @@ def login(credentials: Credentials) -> dict[str, str]:
 
 
 @app.get("/api/auth/me")
-def current_user(user: dict[str, str] = Depends(get_current_user)) -> dict[str, str]:
-    return {"email": user["email"], "username": user["username"]}
+def current_user(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    return {
+        "email": user["email"],
+        "username": user["username"],
+        "profile_picture_data": user.get("profile_picture_data"),
+        "profile_picture_hash": user.get("profile_picture_hash"),
+    }
+
+
+@app.put("/api/auth/profile-picture")
+def update_profile_picture(
+    request: ProfilePictureRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, str | None]:
+    database = get_database()
+    update: dict[str, Any]
+    profile_picture_data = request.image_data
+    profile_picture_hash = None
+
+    if profile_picture_data is None:
+        update = {"$unset": {"profile_picture_data": "", "profile_picture_hash": ""}}
+    else:
+        image_match = re.fullmatch(
+            r"data:(image/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]*={0,2})",
+            profile_picture_data,
+        )
+        if image_match is None:
+            raise HTTPException(status_code=400, detail="Choose a valid profile picture.")
+        try:
+            mime_type, encoded_data = image_match.groups()
+            image_bytes = base64.b64decode(encoded_data, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise HTTPException(status_code=400, detail="Choose a valid profile picture.") from exc
+
+        valid_signatures = {
+            "image/png": image_bytes.startswith(b"\x89PNG\r\n\x1a\n"),
+            "image/jpeg": image_bytes.startswith(b"\xff\xd8\xff"),
+            "image/gif": image_bytes.startswith((b"GIF87a", b"GIF89a")),
+            "image/webp": image_bytes.startswith(b"RIFF") and image_bytes[8:12] == b"WEBP",
+        }
+        if (
+            mime_type not in valid_signatures
+            or not valid_signatures[mime_type]
+            or not image_bytes
+            or len(image_bytes) > 2 * 1024 * 1024
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Use a PNG, JPEG, GIF, or WebP image smaller than 2 MB.",
+            )
+
+        profile_picture_hash = hashlib.sha256(image_bytes).hexdigest()
+        update = {
+            "$set": {
+                "profile_picture_data": profile_picture_data,
+                "profile_picture_hash": profile_picture_hash,
+            }
+        }
+
+    try:
+        result = database.users.update_one({"_id": user["id"]}, update)
+    except PyMongoError as exc:
+        logger.error("Profile picture update failed (type=%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Could not update your profile picture. Please try again.",
+        ) from exc
+
+    if result.matched_count != 1:
+        raise HTTPException(status_code=404, detail="This account no longer exists.")
+    return {
+        "profile_picture_data": profile_picture_data,
+        "profile_picture_hash": profile_picture_hash,
+    }
 
 
 @app.put("/api/auth/password")
