@@ -44,14 +44,20 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 }
 
 .app-header {
+  position: sticky;
+  top: 0;
+  z-index: 100;
   display: flex;
   width: 100%;
   max-width: 1240px;
   min-height: 64px;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   align-self: center;
   border-bottom: 1px solid rgba(255,255,255,.07);
+  background: rgba(16, 18, 15, .96);
+  backdrop-filter: blur(12px);
 }
 
 .header-actions { display: flex; align-items: center; gap: 18px; }
@@ -464,7 +470,7 @@ html[data-theme='light'] body {
   background-size: auto;
 }
 
-html[data-theme='light'] .app-header { border-bottom-color: rgba(31, 39, 23, .1); }
+html[data-theme='light'] .app-header { border-bottom-color: rgba(31, 39, 23, .1); background: rgba(247, 248, 243, .96); }
 html[data-theme='light'] .brand { color: #252b24; }
 html[data-theme='light'] .brand-mark { color: #fff; background: #536a38; }
 html[data-theme='light'] .header-note { color: #74796b; }
